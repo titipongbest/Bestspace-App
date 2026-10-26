@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ไอคอนแม่กุญแจ (วาดเอง) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="6"
+        android:pathData="M40,50 L40,40 A14,14 0 0,1 68,40 L68,50" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M33,50 L75,50 Q78,50 78,53 L78,77 Q78,80 75,80 L33,80 Q30,80 30,77 L30,53 Q30,50 33,50 Z" />
+    <path android:fillColor="#FF5B8CFF"
+        android:pathData="M54,58 A5,5 0 1,1 53.99,58 Z M51.5,63 L56.5,63 L57.5,72 L50.5,72 Z" />
+</vector>
