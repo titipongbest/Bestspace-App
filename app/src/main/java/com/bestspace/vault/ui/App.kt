@@ -253,6 +253,7 @@ private fun AskDialog(model: VaultModel, a: Ask<*>) {
         )
         is AskMove -> MoveDialog(model, a)
         is AskClear -> ClearDialog(a)
+        is AskCover -> CoverPickerDialog(model, a)
         is AskShareMode -> AlertDialog(
             onDismissRequest = { a.result.complete(null) },
             title = { Text("แชร์แบบเข้ารหัส (.bsx)") },

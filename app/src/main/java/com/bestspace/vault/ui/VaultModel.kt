@@ -62,6 +62,7 @@ data class Item(
     val id: String, val name: String, val isDir: Boolean,
     val kind: String = "other", val mime: String = "", val size: Long = 0, val added: Double = 0.0,
     val count: Int = 0, val cover: String? = null, val origin: String? = null,
+    val pos: Double? = null,
 ) {
     val audio get() = !isDir && Mime.isAudio(name, mime)
     val text get() = !isDir && Mime.isText(name, mime)
@@ -96,6 +97,8 @@ class AskInfo(val title: String, val text: String) : Ask<Unit>()
 class AskMove(val exclude: Set<String>) : Ask<Pair<Boolean, String?>>()       // (ตกลงไหม, โฟลเดอร์ปลายทาง)
 class AskClear : Ask<Set<String>?>()
 class AskShareMode(val count: Int) : Ask<String?>()                           // "folder" / "apps"
+/** เลือกภาพปกโฟลเดอร์ → fid, "" = อัตโนมัติ, null = ยกเลิก */
+class AskCover(val folderName: String, val items: List<Item>, val current: String?) : Ask<String?>()
 
 /** ช่องทางเรียกหน้าต่างของระบบจาก MainActivity */
 interface Bridge {
@@ -118,7 +121,19 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         const val MIN_PASSWORD = 8
         const val IDLE_LOCK_MS = 180_000L       // ไม่มีการใช้งานกี่วินาทีแล้วล็อคเอง (เท่าแอปคอม)
         val KINDS = listOf("all" to "ทั้งหมด", "image" to "รูปภาพ", "video" to "วิดีโอ", "doc" to "เอกสาร", "other" to "อื่นๆ")
-        val SORTS = listOf("ใหม่สุด", "เก่าสุด", "ชื่อ A–Z", "ขนาดใหญ่สุด")
+        val SORTS = listOf("ใหม่สุด", "เก่าสุด", "ชื่อ A–Z", "ขนาดใหญ่สุด", "กำหนดเอง (กดค้างแล้วลาก)")
+        const val SORT_CUSTOM = 4
+
+        /** เรียงไฟล์ตามโหมด – กำหนดเอง: ไฟล์ที่ยังไม่เคยจัด (เช่น เพิ่งเพิ่ม) อยู่บนสุดแบบใหม่สุดก่อน แล้วตามลำดับที่จัดไว้ */
+        fun sortFiles(files: MutableList<Item>, mode: Int) {
+            when (mode) {
+                1 -> files.sortBy { it.added }
+                0 -> files.sortByDescending { it.added }
+                2 -> files.sortBy { it.name.lowercase() }
+                SORT_CUSTOM -> files.sortWith(compareBy<Item>({ it.pos != null }, { it.pos ?: 0.0 }, { -it.added }))
+                else -> files.sortByDescending { it.size }
+            }
+        }
     }
 
     private val prefs = app.getSharedPreferences("bs", Context.MODE_PRIVATE)
@@ -654,8 +669,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 if (media && added > (cover[d]?.second ?: -1.0)) cover[d] = fid to added
             }
         }
+        fun chosenCover(d: String): String? {                 // ภาพปกที่ผู้ใช้เลือกไว้ – ยังอยู่ในโฟลเดอร์นี้และเป็นรูป/วิดีโอ
+            val c = dirs[d].asMap()["cover"].asStr() ?: return null
+            val e = ents[c]?.asMap() ?: return null
+            if (Mime.kind(e["name"].asStr() ?: "", e["mime"].asStr() ?: "") !in setOf("image", "video")) return null
+            return if (d in vault.folderChain(vault.parentOf(c))) c else null
+        }
         fun dirItem(d: String) = Item(d, dirs[d].asMap()["name"].asStr() ?: "?", true, count = count[d] ?: 0,
-            cover = cover[d]?.first, added = dirs[d].asMap()["created"].asDouble())
+            cover = chosenCover(d) ?: cover[d]?.first, added = dirs[d].asMap()["created"].asDouble())
         val dirIds = if (q.isNotEmpty()) dirs.keys.filter { (dirs[it].asMap()["name"].asStr() ?: "").lowercase().contains(q) }
         else dirs.keys.filter { vault.parentOf(it) == cur }
         val pool = if (q.isNotEmpty()) ents.keys.filter { (ents[it].asMap()["name"].asStr() ?: "").lowercase().contains(q) }
@@ -670,15 +691,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             counts["all"] = (counts["all"] ?: 0) + 1
             counts[k] = (counts[k] ?: 0) + 1
             if (flt == "all" || flt == k) files.add(Item(fid, name, false, k, mime, e["size"].asLong(), e["added"].asDouble(),
-                origin = e["origin"].asStr()))
+                origin = e["origin"].asStr(), pos = (e["pos"] as? Number)?.toDouble()))
         }
         var dItems = dirIds.map { dirItem(it) }
-        when (mode) {
-            1 -> { files.sortBy { it.added }; dItems = dItems.sortedBy { it.added } }
-            0 -> { files.sortByDescending { it.added }; dItems = dItems.sortedBy { it.name.lowercase() } }
-            2 -> { files.sortBy { it.name.lowercase() }; dItems = dItems.sortedBy { it.name.lowercase() } }
-            else -> { files.sortByDescending { it.size }; dItems = dItems.sortedBy { it.name.lowercase() } }
-        }
+        sortFiles(files, mode)
+        dItems = if (mode == 1) dItems.sortedBy { it.added } else dItems.sortedBy { it.name.lowercase() }
         val crumbs = listOf<Pair<String?, String>>(null to "ตู้ของฉัน") +
             vault.folderChain(cur).map { it to (dirs[it].asMap()["name"].asStr() ?: "?") }
         val total = ents.values.sumOf { it.asMap()["size"].asLong() }
@@ -696,6 +713,70 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setSortMode(i: Int) { sort = i; prefs.edit().putInt("sort", i).apply(); refresh() }
     fun setCols(n: Int) { columns = n.coerceIn(2, 6); prefs.edit().putInt("columns", columns).apply() }
+
+    /** ลากเรียงไฟล์เสร็จ: visible = ไฟล์ที่เห็นอยู่ (ตามแท็บกรอง) ในลำดับใหม่
+     *  ไฟล์ที่ซ่อนอยู่ (แท็บกรองอื่น) คงตำแหน่งเดิม → บันทึกลำดับของทั้งโฟลเดอร์ แล้วสลับไปโหมด "กำหนดเอง" */
+    fun reorder(visible: List<String>) = flow {
+        val cur = folder
+        val mode = sort
+        try {
+            task("กำลังบันทึกลำดับ…") {
+                synchronized(vault) {
+                    val ents = vault.files()
+                    val all = ArrayList<Item>()
+                    for (fid in ents.keys) {
+                        if (vault.parentOf(fid) != cur) continue
+                        val e = ents[fid].asMap()
+                        all.add(Item(fid, e["name"].asStr() ?: "file", false, size = e["size"].asLong(),
+                            added = e["added"].asDouble(), pos = (e["pos"] as? Number)?.toDouble()))
+                    }
+                    sortFiles(all, mode)
+                    val order = all.map { it.id }.toMutableList()
+                    val vis = visible.filter { id -> order.contains(id) }
+                    val visSet = vis.toSet()
+                    val slots = order.indices.filter { order[it] in visSet }
+                    if (slots.size == vis.size) for ((k, slot) in slots.withIndex()) order[slot] = vis[k]
+                    vault.setOrder(order)
+                }
+            }
+        } finally {
+            if (sort != SORT_CUSTOM) { setSortMode(SORT_CUSTOM); notice = "เปลี่ยนการเรียงเป็น \"กำหนดเอง\" แล้ว" }
+            else refresh()
+        }
+    }
+
+    /** ปุ่มภาพปกในโฟลเดอร์: เลือกจากรูป/วิดีโอในโฟลเดอร์นี้ (รวมโฟลเดอร์ย่อย) */
+    fun pickFolderCover() = flow {
+        val d = folder ?: return@flow
+        val (name, cands, cur) = synchronized(vault) {
+            val dirs = vault.folders(); val ents = vault.files()
+            val out = ArrayList<Item>()
+            for ((fid, ev) in ents) {
+                val e = ev.asMap()
+                val n = e["name"].asStr() ?: "file"; val mime = e["mime"].asStr() ?: ""
+                val k = Mime.kind(n, mime)
+                if (k != "image" && k != "video") continue
+                if (d !in vault.folderChain(vault.parentOf(fid))) continue
+                out.add(Item(fid, n, false, k, mime, e["size"].asLong(), e["added"].asDouble(), pos = (e["pos"] as? Number)?.toDouble()))
+            }
+            sortFiles(out, sort)
+            Triple(dirs[d].asMap()["name"].asStr() ?: "โฟลเดอร์", out.take(600), dirs[d].asMap()["cover"].asStr())
+        }
+        if (cands.isEmpty()) { show(AskInfo("ภาพปกโฟลเดอร์", "โฟลเดอร์นี้ยังไม่มีรูปหรือวิดีโอ")); return@flow }
+        val r = show(AskCover(name, cands, cur)) ?: return@flow
+        task("กำลังบันทึกภาพปก…") { vault.setFolderCover(d, r.ifEmpty { null }) }
+        refresh()
+        notice = if (r.isEmpty()) "ภาพปกโฟลเดอร์: อัตโนมัติ (รูป/วิดีโอล่าสุด)" else "ตั้งภาพปกโฟลเดอร์ \"$name\" แล้ว"
+    }
+
+    /** ตั้งไฟล์ที่เลือกเป็นภาพปกของโฟลเดอร์ที่เปิดอยู่ */
+    fun setFolderCoverTo(fid: String) = flow {
+        val d = folder ?: return@flow
+        task("กำลังบันทึกภาพปก…") { vault.setFolderCover(d, fid) }
+        selected.clear()
+        refresh()
+        notice = "ตั้งเป็นภาพปกโฟลเดอร์แล้ว"
+    }
 
     suspend fun thumb(fid: String): Thumb? {
         synchronized(thumbs) { thumbs[fid] }?.let { return it }

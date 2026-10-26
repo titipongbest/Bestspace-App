@@ -156,6 +156,30 @@ class VaultTest {
         assertArrayEquals(data, v2.readBytes(fid))
     }
 
+    /** ลำดับที่จัดเอง + ภาพปกโฟลเดอร์: เก็บในดัชนี, ย้ายโฟลเดอร์แล้วล้างลำดับ, แก้ข้อความแล้วตำแหน่งคงเดิม, เปิดใหม่ยังอยู่ */
+    @Test fun customOrderAndFolderCover() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), null)
+        v.create("pass-1234", useKeyfile = false)
+        val d = v.createFolder("ทริป", null)
+        val a = v.addBytes("a".toByteArray(), "a.txt", d)
+        val b = v.addBytes("b".toByteArray(), "b.txt", d)
+        val c = v.addBytes("c".toByteArray(), "c.txt", d)
+        v.setOrder(listOf(c, a, b))
+        assertEquals(listOf(1.0, 2.0, 0.0), listOf(a, b, c).map { v.entry(it)["pos"] })
+        val a2 = v.replaceBytes(a, "a2".toByteArray())
+        assertEquals(1.0, v.entry(a2)["pos"])
+        v.move(listOf(b), emptyList(), null)
+        assertTrue(!v.entry(b).containsKey("pos"))
+        v.setFolderCover(d, c)
+        try { v.setFolderCover(d, "nope"); fail() } catch (e: VaultException) {}
+        v.lock(); v.unlock("pass-1234")
+        assertEquals(c, v.folders()[d].asMap()["cover"])
+        assertEquals(0.0, v.entry(c)["pos"])
+        v.setFolderCover(d, null)
+        assertTrue(!v.folders()[d].asMap().containsKey("cover"))
+    }
+
     @Test fun secureDeleteReportsHonestly() {
         val dir = tmp()
         val f = File(dir, "x.jpg").apply { writeBytes(ByteArray(3000) { 7 }) }

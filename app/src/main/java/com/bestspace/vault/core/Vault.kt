@@ -745,8 +745,31 @@ class Vault(val root: File, val keyDir: File?) {
             if (dest != null && isInside(dest, d)) throw VaultException("ย้ายโฟลเดอร์ \"${dirs[d].asMap()["name"]}\" เข้าไปในตัวเองไม่ได้")
             if (parentOf(d) != dest) checkFolderName(dirs[d].asMap()["name"].asStr() ?: "", dest, skip = d)
         }
-        for (f in fileIds) entry(f)["folder"] = dest
+        for (f in fileIds) {
+            val e = entry(f)
+            if (e["folder"] != dest) e.remove("pos")            // ลำดับที่จัดเองใช้กับโฟลเดอร์เดิมเท่านั้น
+            e["folder"] = dest
+        }
         for (d in folderIds) (dirs[d] as? MutableMap<String, Any?>)?.set("parent", dest)
+        saveIndex()
+    }
+
+    /** ลำดับที่ผู้ใช้จัดเอง (ลากเรียง): ตั้ง "pos" = ลำดับใน order (เก็บในดัชนีที่เข้ารหัส – ซิงก์ข้ามเครื่องได้) */
+    @Synchronized fun setOrder(order: List<String>) {
+        need()
+        val fs = files()
+        for ((i, fid) in order.withIndex()) (fs[fid] as? MutableMap<String, Any?>)?.set("pos", i.toDouble())
+        saveIndex()
+    }
+
+    /** ภาพปกโฟลเดอร์ที่เลือกเอง (null = อัตโนมัติ: รูป/วิดีโอล่าสุดข้างใน) */
+    @Synchronized fun setFolderCover(did: String, fid: String?) {
+        val f = folders()[did] as? MutableMap<String, Any?> ?: throw VaultException("ไม่พบโฟลเดอร์")
+        if (fid == null) f.remove("cover")
+        else {
+            if (!files().containsKey(fid)) throw VaultException("ไม่พบไฟล์")
+            f["cover"] = fid
+        }
         saveIndex()
     }
 
@@ -922,6 +945,7 @@ class Vault(val root: File, val keyDir: File?) {
         old["added"]?.let { entry["added"] = it }
         entry["modified"] = now()
         old["origin"]?.let { entry["origin"] = it }
+        old["pos"]?.let { entry["pos"] = it }                 // คงตำแหน่งที่จัดเรียงไว้
         synchronized(this) {
             val f = entry["folder"] as? String
             entry["folder"] = if (f != null && folders().containsKey(f)) f else null

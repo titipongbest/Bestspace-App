@@ -4,6 +4,22 @@ package com.bestspace.vault.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.scrollBy
+import kotlinx.coroutines.launch
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -94,6 +110,49 @@ fun GalleryScreen(model: VaultModel) {
     val l = model.listing
     val sel = model.selected
     val grid = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+
+    // ---------------- กดค้างที่ไฟล์แล้วลาก = จัดลำดับ (กดค้างแล้วปล่อยโดยไม่ลาก = เลือก เหมือนเดิม)
+    val shown = remember { mutableStateListOf<Item>() }          // ลำดับระหว่างลาก
+    var frozen by remember { mutableStateOf<Listing?>(null) }     // ปล่อยแล้ว: แสดงลำดับใหม่จนกว่ารายการจะโหลดใหม่
+    var pressKey by remember { mutableStateOf<String?>(null) }   // รายการที่ถูกกดค้าง
+    var dragKey by remember { mutableStateOf<String?>(null) }    // ไฟล์ที่กำลังลาก
+    var dragStart by remember { mutableStateOf(Offset.Zero) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var autoScroll by remember { mutableFloatStateOf(0f) }
+    val curL by rememberUpdatedState(l)
+    val canReorder by rememberUpdatedState(!l.searching && model.busy == null)
+    val items: List<Item> = if (dragKey != null || frozen === l) shown else l.items
+    fun itemAt(p: Offset) = grid.layoutInfo.visibleItemsInfo.firstOrNull { inf ->
+        p.x >= inf.offset.x && p.x < inf.offset.x + inf.size.width && p.y >= inf.offset.y && p.y < inf.offset.y + inf.size.height
+    }
+    fun moveIfNeeded() {
+        val k = dragKey ?: return
+        val inf = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k } ?: return
+        val center = dragStart + dragDelta + Offset(inf.size.width / 2f, inf.size.height / 2f)
+        val target = itemAt(center)?.takeIf { it.key != k } ?: return
+        val from = shown.indexOfFirst { it.id == k }
+        val to = shown.indexOfFirst { it.id == target.key }
+        if (from < 0 || to < 0 || shown[to].isDir) return            // โฟลเดอร์อยู่ด้านบนเสมอ – ลากไฟล์ไปแทนที่ไม่ได้
+        val first = grid.firstVisibleItemIndex
+        val firstOff = grid.firstVisibleItemScrollOffset
+        shown.add(to, shown.removeAt(from))
+        if (from == first || to == first) scope.launch { grid.scrollToItem(first, firstOff) }
+    }
+    fun finish(commit: Boolean) {
+        val k = pressKey
+        if (dragKey != null) {
+            if (commit) { frozen = curL; model.reorder(shown.filter { !it.isDir }.map { it.id }) }
+        } else if (commit && k != null && k !in sel) sel.add(k)        // กดค้างแล้วปล่อย = เลือก (เหมือนเดิม)
+        pressKey = null; dragKey = null; dragDelta = Offset.Zero; autoScroll = 0f
+    }
+    LaunchedEffect(dragKey) {                                     // ลากไปชิดขอบบน/ล่าง = เลื่อนรายการตาม
+        while (dragKey != null) {
+            if (autoScroll != 0f) { grid.scrollBy(autoScroll); moveIfNeeded() }
+            delay(16)
+        }
+    }
     var lastQuery by remember { mutableStateOf(model.query) }
     LaunchedEffect(model.query) {
         if (model.query == lastQuery) return@LaunchedEffect
@@ -160,22 +219,73 @@ fun GalleryScreen(model: VaultModel) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(model.columns),
                     state = grid,
-                    modifier = Modifier.fillMaxSize(),
+                    userScrollEnabled = pressKey == null,
+                    modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { off ->
+                                val inf = itemAt(off)
+                                if (inf != null) {
+                                    pressKey = inf.key as? String
+                                    dragStart = Offset(inf.offset.x.toFloat(), inf.offset.y.toFloat())
+                                    dragDelta = Offset.Zero
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            },
+                            onDrag = { change, amount ->
+                                val k = pressKey
+                                if (k != null) {
+                                    change.consume()
+                                    dragDelta += amount
+                                    if (dragKey == null && dragDelta.getDistance() > viewConfiguration.touchSlop && canReorder) {
+                                        val now = if (frozen === curL) shown.toList() else curL.items
+                                        if (now.firstOrNull { it.id == k }?.isDir == false) {
+                                            shown.clear(); shown.addAll(now); dragKey = k
+                                        }
+                                    }
+                                    if (dragKey != null) {
+                                        moveIfNeeded()
+                                        val y = change.position.y
+                                        val edge = 72.dp.toPx()
+                                        autoScroll = when {
+                                            y < edge -> -((edge - y) / edge).coerceIn(0f, 1f) * 28f
+                                            y > size.height - edge -> ((y - (size.height - edge)) / edge).coerceIn(0f, 1f) * 28f
+                                            else -> 0f
+                                        }
+                                    }
+                                }
+                            },
+                            onDragEnd = { finish(true) },
+                            onDragCancel = { finish(false) },
+                        )
+                    },
                     contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 96.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(l.items, key = { it.id }) { item ->
+                    items(items, key = { it.id }) { item ->
                         val isSel = item.id in sel
-                        Tile(model, item, isSel,
-                            onClick = {
-                                when {
-                                    sel.isNotEmpty() -> if (isSel) sel.remove(item.id) else sel.add(item.id)
-                                    item.isDir -> model.openFolder(item.id)
-                                    else -> model.openViewer(item.id)
+                        val dragging = item.id == dragKey
+                        Box(
+                            if (dragging) Modifier.zIndex(1f).graphicsLayer {
+                                val inf = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.id }
+                                if (inf != null) {
+                                    translationX = dragStart.x + dragDelta.x - inf.offset.x
+                                    translationY = dragStart.y + dragDelta.y - inf.offset.y
                                 }
-                            },
-                            onLong = { if (!isSel) sel.add(item.id) })
+                                scaleX = 1.08f; scaleY = 1.08f; alpha = 0.92f
+                            } else if (dragKey != null) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                            else Modifier
+                        ) {
+                            Tile(model, item, isSel,
+                                onClick = {
+                                    when {
+                                        pressKey != null -> {}               // ปล่อยนิ้วหลังกดค้าง – จัดการใน finish()
+                                        sel.isNotEmpty() -> if (isSel) sel.remove(item.id) else sel.add(item.id)
+                                        item.isDir -> model.openFolder(item.id)
+                                        else -> model.openViewer(item.id)
+                                    }
+                                })
+                        }
                     }
                 }
             }
@@ -196,6 +306,8 @@ private fun MainBar(model: VaultModel) {
             if (model.folder != null) IconButton(onClick = { model.up() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "ขึ้น") }
         },
         actions = {
+            if (model.folder != null && !l.searching)
+                IconButton(onClick = { model.pickFolderCover() }) { Icon(Icons.Filled.Wallpaper, "ตั้งภาพปกโฟลเดอร์") }
             IconButton(onClick = {
                 model.searchOpen = !model.searchOpen
                 if (!model.searchOpen && model.query.isNotEmpty()) { model.query = ""; model.refresh() }
@@ -262,6 +374,9 @@ private fun SelectionBar(model: VaultModel) {
                     DropdownMenuItem(text = { Text("☁ แชร์แบบเข้ารหัส (.bsx)…") }, onClick = { menu = false; model.shareItems(sel.toList()) })
                     DropdownMenuItem(text = { Text("📁 ย้ายไปโฟลเดอร์…") }, onClick = { menu = false; model.move(sel.toList()) })
                     if (one != null) DropdownMenuItem(text = { Text("✏ เปลี่ยนชื่อ…") }, onClick = { menu = false; model.rename(one) })
+                    val oneItem = one?.let { id -> model.listing.items.firstOrNull { it.id == id } }
+                    if (oneItem != null && oneItem.media && model.folder != null && !model.listing.searching)
+                        DropdownMenuItem(text = { Text("🖼 ตั้งเป็นภาพปกโฟลเดอร์นี้") }, onClick = { menu = false; model.setFolderCoverTo(oneItem.id) })
                     if (one != null && !Vault.isDir(one)) {
                         DropdownMenuItem(text = { Text("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") }, onClick = { menu = false; model.openExternal(one) })
                         DropdownMenuItem(text = { Text("ℹ ข้อมูลไฟล์") }, onClick = { menu = false; model.fileInfo(one) })
@@ -304,12 +419,12 @@ fun iconFor(item: Item): ImageVector = when {
 }
 
 @Composable
-private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -> Unit) {
     val thumbId = if (item.isDir) item.cover else if (item.media) item.id else null
     val thumb by produceState(initialValue = thumbId?.let { model.thumbCached(it) }, thumbId, model.thumbEpoch) {
         value = thumbId?.let { model.thumb(it) }
     }
-    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLong)) {
+    Column(Modifier.combinedClickable(onClick = onClick)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)).background(Palette.Panel2)
                 .then(if (selected) Modifier.border(3.dp, Palette.Accent, RoundedCornerShape(8.dp)) else Modifier),
@@ -343,4 +458,49 @@ private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -
         Text(item.name, color = Palette.Fg, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp))
     }
+}
+
+
+/** เลือกภาพปกโฟลเดอร์จากรูป/วิดีโอข้างใน (ภาพย่อถอดรหัสในหน่วยความจำเหมือนแกลเลอรี) */
+@Composable
+fun CoverPickerDialog(model: VaultModel, a: AskCover) {
+    AlertDialog(
+        onDismissRequest = { a.result.complete(null) },
+        title = { Text("ภาพปกโฟลเดอร์ “${a.folderName}”", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                Text("แตะรูปหรือวิดีโอที่จะใช้เป็นภาพปก (วิดีโอใช้ภาพปกของคลิปนั้น)", color = Palette.Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(a.items, key = { it.id }) { item ->
+                        val thumb by produceState(initialValue = model.thumbCached(item.id), item.id, model.thumbEpoch) {
+                            value = model.thumb(item.id)
+                        }
+                        val cur = item.id == a.current
+                        Box(
+                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(Palette.Panel2)
+                                .then(if (cur) Modifier.border(3.dp, Palette.Accent, RoundedCornerShape(6.dp)) else Modifier)
+                                .combinedClickable(onClick = { a.result.complete(item.id) }),
+                        ) {
+                            val t = thumb
+                            if (t != null) Image(t.image, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            else Icon(iconFor(item), null, tint = Palette.Muted, modifier = Modifier.align(Alignment.Center).size(28.dp))
+                            if (item.kind == "video") Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp).size(16.dp)
+                                    .background(Color(0xAA000000), RoundedCornerShape(3.dp)))
+                            if (cur) Icon(Icons.Filled.CheckCircle, null, tint = Palette.Accent,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).background(Color.White, CircleShape))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { a.result.complete("") }) { Text("อัตโนมัติ (ล่าสุด)") } },
+        dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },
+    )
 }
