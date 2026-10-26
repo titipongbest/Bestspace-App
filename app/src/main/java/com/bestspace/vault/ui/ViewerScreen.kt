@@ -115,7 +115,7 @@ fun ViewerScreen(model: VaultModel, v: ViewerState) {
     val curId = v.ids[page]
     val cur = remember(curId, model.version) { model.entryOf(curId) }
     LaunchedEffect(page) { zoomed = false; chrome = true }
-    BackHandler { if (model.fullscreen) model.fullscreen = false else model.closeViewer() }
+    BackHandler(enabled = model.busy == null) { if (model.fullscreen) model.fullscreen = false else model.closeViewer() }
 
     fun go(d: Int) {
         val n = page + d

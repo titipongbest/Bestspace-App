@@ -243,6 +243,15 @@ class Vault(val root: File, val keyDir: File?) {
                 f.delete()
                 if (!tmp.renameTo(f)) { tmp.delete(); throw VaultException("บันทึก ${f.name} ไม่สำเร็จ") }
             }
+            fsyncDir(f.parentFile)
+        }
+
+        /** ให้การ rename ถูกบันทึกถาวร (ไฟดับแล้วดัชนีไม่ย้อนกลับ) – ทำได้เท่าที่ระบบยอม */
+        fun fsyncDir(d: File?) {
+            if (d == null) return
+            try {
+                java.nio.channels.FileChannel.open(d.toPath(), java.nio.file.StandardOpenOption.READ).use { it.force(true) }
+            } catch (_: Throwable) {}
         }
 
         private const val NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -326,6 +335,8 @@ class Vault(val root: File, val keyDir: File?) {
     var externalMerges = 0
         private set
     var device: String? = null
+    /** บันทึกงานที่ค้าง (แอปตั้งให้) – ถูกขัดจังหวะกลางการนำเข้า ครั้งหน้าเก็บกวาดให้ */
+    var journal: Journal? = null
 
     val isUnlocked get() = master != null
     fun exists() = metaFile.exists()
@@ -802,11 +813,44 @@ class Vault(val root: File, val keyDir: File?) {
     fun blob(fid: String) = File(filesDir, "$fid.bsf")
     fun thumbFile(fid: String) = File(filesDir, "$fid.bst")
 
+    // ------------------------------------------------------------------ งานค้างจากครั้งก่อน (ถูกขัดจังหวะ)
+    private fun jrAdd(fid: String): String? = try {
+        journal?.add(linkedMapOf("k" to "vfid", "vault" to (try { root.canonicalPath } catch (_: Exception) { root.absolutePath }), "fid" to fid))
+    } catch (_: Exception) { null }
+
+    private fun jrDone(tok: String?) { try { journal?.remove(tok) } catch (_: Exception) {} }
+
+    /** เรียกหลังปลดล็อค: ไฟล์ใหม่ที่เข้ารหัสค้างไว้แต่ยังไม่ได้ลงดัชนี (ถูกขัดจังหวะ) → ลบทิ้ง
+     *  (ต้นฉบับยังอยู่ครบ เพราะลบต้นฉบับหลังบันทึกดัชนีเสร็จเท่านั้น) → จำนวนไฟล์ที่เก็บกวาด */
+    fun recoverInterrupted(): Int {
+        need()
+        var n = 0
+        val j = journal
+        if (j != null) {
+            val me = try { root.canonicalPath } catch (_: Exception) { root.absolutePath }
+            for ((tok, e) in j.entries()) {
+                if (e["k"] != "vfid" || e["vault"] != me || Journal.isLive(tok)) continue
+                val fid = e["fid"]?.toString() ?: ""
+                val known = synchronized(this) { files().containsKey(fid) }
+                if (Regex("[0-9a-f]{32}").matches(fid) && !known) {
+                    for (f in listOf(blob(fid), thumbFile(fid), File(filesDir, "$fid.tmp")))
+                        if (f.exists()) { secureDelete(f); n++ }
+                }
+                j.remove(tok)
+            }
+        }
+        // .tmp ที่ค้างนานแล้ว (ไม่มีใครเขียนต่อ) – ข้อมูลเข้ารหัสครึ่งๆ กลางๆ
+        val cutoff = System.currentTimeMillis() - 3600_000L
+        filesDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".tmp") && f.lastModified() in 1 until cutoff) { secureDelete(f); n++ }
+        }
+        return n
+    }
+
     /** เข้ารหัสจาก stream เป็นไฟล์ใหม่ในตู้ → (fid, entry) – ผู้เรียกใส่ entry ลงดัชนีเอง */
     private fun encryptNew(input: InputStream, name: String, folder: String?, total: Long, progress: Progress,
-                           mimeHint: String? = null): Pair<String, MutableMap<String, Any?>> {
+                           mimeHint: String? = null, fidB: ByteArray = newId()): Pair<String, MutableMap<String, Any?>> {
         need()
-        val fidB = newId()
         val fid = Crypto.hex(fidB)
         val fkey = Crypto.random(32)
         filesDir.mkdirs()
@@ -819,6 +863,7 @@ class Vault(val root: File, val keyDir: File?) {
                 n
             }
             if (!tmp.renameTo(blob(fid))) throw VaultException("บันทึกไฟล์ไม่สำเร็จ")
+            fsyncDir(filesDir)
             val m: ByteArray
             synchronized(this) { m = need().copyOf() }
             val wk = try { wrapKey(m, fid, fkey) } finally { Crypto.wipe(m) }
@@ -844,23 +889,35 @@ class Vault(val root: File, val keyDir: File?) {
     /** เข้ารหัสจาก InputStream (ไม่รู้ขนาดล่วงหน้าก็ได้) → id ของไฟล์ใหม่ */
     fun addFile(input: InputStream, name: String, mime: String?, folder: String?, total: Long = 0,
                 progress: Progress = null): String {
-        val (fid, entry) = encryptNew(input, cleanName(name), folder, total, progress, mime)
-        try { commitNew(fid, entry) } catch (e: Exception) { secureDelete(blob(fid)); throw e }
-        return fid
+        val fidB = newId()
+        val tok = jrAdd(Crypto.hex(fidB))     // บันทึกก่อนเริ่มเขียน → ถ้าดับกลางทาง ครั้งหน้าเก็บกวาดให้
+        try {
+            val (fid, entry) = encryptNew(input, cleanName(name), folder, total, progress, mime, fidB)
+            try { commitNew(fid, entry) } catch (e: Exception) { secureDelete(blob(fid)); throw e }
+            return fid                         // ลงดัชนีบนดิสก์แล้ว (sync) → ผู้เรียกลบต้นฉบับได้
+        } finally { jrDone(tok) }
     }
 
     /** เข้ารหัสข้อมูลจากหน่วยความจำเป็นไฟล์ใหม่ (ไม่มีไฟล์ธรรมดาลงดิสก์) */
     fun addBytes(data: ByteArray, name: String, folder: String?): String {
-        val (fid, entry) = encryptNew(data.inputStream(), cleanName(name), folder, data.size.toLong(), null)
-        if (entry["mime"] == "application/octet-stream" && name.lowercase().endsWith(".txt")) entry["mime"] = "text/plain"
-        commitNew(fid, entry)
-        return fid
+        val fidB = newId()
+        val tok = jrAdd(Crypto.hex(fidB))
+        try {
+            val (fid, entry) = encryptNew(data.inputStream(), cleanName(name), folder, data.size.toLong(), null, null, fidB)
+            if (entry["mime"] == "application/octet-stream" && name.lowercase().endsWith(".txt")) entry["mime"] = "text/plain"
+            commitNew(fid, entry)
+            return fid
+        } finally { jrDone(tok) }
     }
 
     /** บันทึกเนื้อหาใหม่ (เช่น แก้ไฟล์ข้อความ) → id ใหม่: ไฟล์ใหม่ + คีย์ใหม่ แล้วลบของเก่าแบบมี tombstone */
     fun replaceBytes(fid: String, data: ByteArray): String {
         val old = synchronized(this) { LinkedHashMap(entry(fid)) }
-        val (nid, entry) = encryptNew(data.inputStream(), old["name"].asStr() ?: "file", old["folder"].asStr(), data.size.toLong(), null)
+        val nidB = newId()
+        val tok = jrAdd(Crypto.hex(nidB))
+        val (nid, entry) = try {
+            encryptNew(data.inputStream(), old["name"].asStr() ?: "file", old["folder"].asStr(), data.size.toLong(), null, null, nidB)
+        } catch (e: Exception) { jrDone(tok); throw e }
         old["mime"]?.let { entry["mime"] = it }
         old["added"]?.let { entry["added"] = it }
         entry["modified"] = now()
@@ -874,7 +931,7 @@ class Vault(val root: File, val keyDir: File?) {
             @Suppress("UNCHECKED_CAST")
             val tomb = (idx["tombstones"] as? MutableMap<String, Any?>) ?: linkedMapOf<String, Any?>().also { idx["tombstones"] = it }
             tomb[fid] = System.currentTimeMillis() / 1000
-            saveIndex()
+            try { saveIndex() } finally { jrDone(tok) }
         }
         secureDelete(blob(fid)); secureDelete(thumbFile(fid))
         return nid
@@ -1008,34 +1065,74 @@ class Vault(val root: File, val keyDir: File?) {
             filesDir.mkdirs()
             val tmp = File(filesDir, "$fid.tmp")
             var real = 0L
+            val tok = jrAdd(fid)
             try {
-                FileOutputStream(tmp).use { o -> input.copyTo(o, CHUNK); o.fd.sync() }
-                decryptFile(fkey, tmp, 0, fidB) { b -> real += b.size }
-                if (!tmp.renameTo(blob(fid))) throw VaultException("บันทึกไฟล์ไม่สำเร็จ")
-            } catch (e: Exception) { tmp.delete(); throw e }
-            val name = cleanName(meta["name"].asStr() ?: "file")
-            val m: ByteArray
-            synchronized(this) { m = need().copyOf() }
-            val wk = try { wrapKey(m, fid, fkey) } finally { Crypto.wipe(m) }
-            commitNew(fid, linkedMapOf("name" to name, "size" to real, "mime" to Mime.guess(name, null),
-                "added" to now(), "wkey" to wk, "folder" to folder,
-                "origin" to "bsx"))         // มาจากคนอื่น
+                try {
+                    FileOutputStream(tmp).use { o -> input.copyTo(o, CHUNK); o.fd.sync() }
+                    decryptFile(fkey, tmp, 0, fidB) { b -> real += b.size }
+                    if (!tmp.renameTo(blob(fid))) throw VaultException("บันทึกไฟล์ไม่สำเร็จ")
+                    fsyncDir(filesDir)
+                } catch (e: Exception) { tmp.delete(); throw e }
+                val name = cleanName(meta["name"].asStr() ?: "file")
+                val m: ByteArray
+                synchronized(this) { m = need().copyOf() }
+                val wk = try { wrapKey(m, fid, fkey) } finally { Crypto.wipe(m) }
+                try {
+                    commitNew(fid, linkedMapOf("name" to name, "size" to real, "mime" to Mime.guess(name, null),
+                        "added" to now(), "wkey" to wk, "folder" to folder,
+                        "origin" to "bsx"))         // มาจากคนอื่น
+                } catch (e: Exception) { secureDelete(blob(fid)); throw e }
+            } finally { jrDone(tok) }
             return fid
         } finally { Crypto.wipe(fkey) }
     }
 
     // ------------------------------------------------------------------ สำรองทั้งตู้ (ยังเข้ารหัสอยู่ทั้งหมด)
+    /** สำรองทั้งตู้ลงโฟลเดอร์ชั่วคราว (<ชื่อ>.part) → อ่านกลับเทียบทุกไฟล์ → ค่อยเปลี่ยนเป็นชื่อจริง
+     *  ถูกขัดจังหวะ = ไม่มีโฟลเดอร์สำรองที่ดูเหมือนครบแต่จริงๆ ขาด */
     fun backup(destDir: File, progress: Progress = null): File {
         need()
         val target = File(destDir, "bestspace-backup-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
-        val fd = File(target, "files")
+        if (target.exists()) throw VaultException("มีโฟลเดอร์ ${target.name} อยู่แล้ว")
+        val tmp = File(destDir, target.name + ".part")
+        val fd = File(tmp, "files")
         if (!fd.mkdirs()) throw VaultException("สร้างโฟลเดอร์สำรองไม่ได้: ${target.path}")
-        metaFile.copyTo(File(target, "vault.json"))
-        synchronized(this) { indexFile.copyTo(File(target, "index.enc")) }
-        val list = filesDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: emptyList()
-        for ((i, f) in list.withIndex()) {
-            progress?.invoke("สำรอง ${i + 1}/${list.size}")
-            f.copyTo(File(fd, f.name))
+        val tok = try { journal?.add(linkedMapOf("k" to "outdir", "p" to tmp.absolutePath)) } catch (_: Exception) { null }
+        try {
+            fun copyVerified(src: ByteArray?, from: File?, to: File) {
+                val h = java.security.MessageDigest.getInstance("SHA-256")
+                var n = 0L
+                FileOutputStream(to).use { o ->
+                    if (src != null) { o.write(src); h.update(src); n = src.size.toLong() }
+                    else FileInputStream(from!!).use { i ->
+                        val buf = ByteArray(1 shl 16)
+                        while (true) { val r = i.read(buf); if (r < 0) break; o.write(buf, 0, r); h.update(buf, 0, r); n += r }
+                    }
+                    o.fd.sync()
+                }
+                val back = java.security.MessageDigest.getInstance("SHA-256")
+                var m = 0L
+                FileInputStream(to).use { i ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) { val r = i.read(buf); if (r < 0) break; back.update(buf, 0, r); m += r }
+                }
+                if (m != n || !java.security.MessageDigest.isEqual(h.digest(), back.digest()))
+                    throw java.io.IOException("ไฟล์สำรอง ${to.name} ไม่ตรงกับต้นฉบับ")
+            }
+            copyVerified(null, metaFile, File(tmp, "vault.json"))
+            copyVerified(synchronized(this) { indexFile.readBytes() }, null, File(tmp, "index.enc"))
+            val list = filesDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".bsf") || it.name.endsWith(".bst")) } ?: emptyList()
+            for ((i, f) in list.withIndex()) {
+                progress?.invoke("สำรอง ${i + 1}/${list.size}")
+                copyVerified(null, f, File(fd, f.name))
+            }
+            fsyncDir(fd)
+            if (!tmp.renameTo(target)) throw VaultException("ตั้งชื่อโฟลเดอร์สำรองไม่สำเร็จ")
+            fsyncDir(destDir)
+        } catch (e: Exception) {
+            tmp.deleteRecursively(); throw e
+        } finally {
+            if (!tmp.exists()) try { journal?.remove(tok) } catch (_: Exception) {}
         }
         return target
     }

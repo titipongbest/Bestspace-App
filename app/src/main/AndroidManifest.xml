@@ -16,6 +16,11 @@
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
 
+    <!-- นำเข้า/ส่งออกไฟล์จำนวนมาก: บริการเบื้องหน้า + กัน CPU หลับขณะจอดับ (ไม่ให้ระบบปิดแอปกลางคัน) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- ไลบรารีเล่นวิดีโอ (media3) ขอสิทธิ์ดูสถานะเครือข่ายมาด้วย – แอปนี้ไม่ใช้เครือข่ายเลย จึงตัดออก -->
     <uses-permission
         android:name="android.permission.ACCESS_NETWORK_STATE"
@@ -44,6 +49,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".ui.JobService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- ส่งไฟล์ให้แอปอื่นชั่วคราว (เปิดด้วยแอปอื่น / แชร์ .bsx) – เฉพาะโฟลเดอร์ cache ของแอป -->
         <provider

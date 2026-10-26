@@ -3,6 +3,8 @@
 package com.bestspace.vault.ui
 
 import android.app.Activity
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -107,9 +109,19 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
             }
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
         }
-        model.busy?.let { BusyOverlay(it, model.progress) }
-        if (model.blind) BlindOverlay()
+        val jv = model.jobView
+        if (model.busy != null && jv != null) JobOverlay(jv)
+        else model.busy?.let { BusyOverlay(it, model.progress) }
+        if (model.blind) BlindOverlay(jv)
     }
+    // ระหว่างนำเข้า/ส่งออก: จอไม่ดับเอง (จอดับ = แอปไปอยู่เบื้องหลัง) + ปุ่มย้อนกลับไม่ปิดแอป
+    val act = LocalContext.current as? Activity
+    val keepOn = model.busy != null && jv != null
+    DisposableEffect(keepOn) {
+        if (keepOn) act?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { act?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    BackHandler(enabled = model.busy != null) { }
     model.error?.let { msg ->
         AlertDialog(
             onDismissRequest = { model.error = null },
@@ -137,8 +149,37 @@ private fun BusyOverlay(label: String, progress: Float) {
     }
 }
 
+/** แถบความคืบหน้างานนำเข้า/ส่งออก: รวมทั้งงาน + ไฟล์ปัจจุบัน + เวลาที่เหลือ */
 @Composable
-private fun BlindOverlay() {
+private fun JobOverlay(j: JobView) {
+    Box(
+        Modifier.fillMaxSize().background(Color(0xE6000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(28.dp)) {
+            Text(j.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(14.dp))
+            LinearProgressIndicator(progress = { j.frac.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(8.dp), color = Palette.Accent, trackColor = Palette.Panel2)
+            Spacer(Modifier.height(8.dp))
+            Text(j.summary, color = Palette.Fg, fontSize = 13.sp)
+            Spacer(Modifier.height(18.dp))
+            Text(j.file, color = Palette.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(progress = { j.fileFrac.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(4.dp), color = Palette.Muted, trackColor = Palette.Panel2)
+            Spacer(Modifier.height(22.dp))
+            Text("⚠ อย่าปิดแอปจนกว่าจะเสร็จ – จอจะไม่ดับเองระหว่างทำงาน
+" +
+                "ถ้าถูกขัดจังหวะ (แบตหมด/แอปถูกปิด) ไฟล์ที่ทำเสร็จแล้วไม่เสียหาย และไฟล์ที่ค้างครึ่งทางจะถูกเก็บกวาดให้อัตโนมัติ",
+                color = Palette.Warn, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun BlindOverlay(job: JobView?) {
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
@@ -148,6 +189,13 @@ private fun BlindOverlay() {
             Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(48.dp))
             Spacer(Modifier.height(12.dp))
             Text("ล็อคแล้ว – รอให้งานที่ค้างอยู่เสร็จก่อน…", color = Color.White)
+            if (job != null) {                       // งานยังทำต่อ: แสดงความคืบหน้ารวม (ไม่มีชื่อไฟล์)
+                Spacer(Modifier.height(16.dp))
+                LinearProgressIndicator(progress = { job.frac.coerceIn(0f, 1f) },
+                    modifier = Modifier.width(260.dp), color = Palette.Accent, trackColor = Palette.Panel2)
+                Spacer(Modifier.height(8.dp))
+                Text(job.summary, color = Palette.Muted, fontSize = 12.sp)
+            }
         }
     }
 }

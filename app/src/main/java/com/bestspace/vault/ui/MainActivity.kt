@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity(), Bridge {
         lifecycleScope.launch {
             while (true) {
                 delay(5_000)
-                if (model.player?.isPlaying == true) model.touch()
+                if (model.player?.isPlaying == true || model.busy != null) model.touch()   // เล่นวิดีโอ/มีงานยาว = ยังใช้งานอยู่
                 if (model.vault.isUnlocked && System.currentTimeMillis() - model.lastTouch > VaultModel.IDLE_LOCK_MS)
                     model.requestLock("ล็อคอัตโนมัติ – ไม่มีการใช้งาน ${VaultModel.IDLE_LOCK_MS / 60000} นาที")
             }

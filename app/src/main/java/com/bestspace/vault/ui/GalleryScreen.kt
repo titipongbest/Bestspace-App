@@ -100,7 +100,7 @@ fun GalleryScreen(model: VaultModel) {
         delay(250); lastQuery = model.query; model.refresh()
     }
     LaunchedEffect(model.folder, l.searching) { try { grid.scrollToItem(0) } catch (_: Exception) {} }
-    BackHandler(enabled = model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.searchOpen)) {
+    BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.searchOpen)) {
         when {
             sel.isNotEmpty() -> sel.clear()
             model.searchOpen -> { model.searchOpen = false; model.query = ""; model.refresh() }

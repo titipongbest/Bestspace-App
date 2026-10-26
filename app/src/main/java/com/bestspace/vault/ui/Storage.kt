@@ -15,6 +15,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.documentfile.provider.DocumentFile
 import com.bestspace.vault.core.Crypto
+import com.bestspace.vault.core.Journal
 import com.bestspace.vault.core.Vault
 import java.io.File
 import java.io.FileOutputStream
@@ -246,6 +247,49 @@ object Storage {
         return n
     }
 
+    /** เก็บกวาดไฟล์ส่งออก/โฟลเดอร์สำรองที่เขียนไม่เสร็จ จากงานที่ถูกขัดจังหวะครั้งก่อน (ตอนเปิดแอป)
+     *  → จำนวนที่ลบได้ (ลบไม่ได้ เช่น ยังไม่มีสิทธิ์ = เก็บรายการไว้ลองครั้งหน้า) */
+    fun cleanupJournal(ctx: Context, j: Journal): Int {
+        var n = 0
+        for ((tok, e) in j.entries()) {
+            val k = e["k"]
+            val p = e["p"]?.toString() ?: continue
+            if ((k != "out" && k != "outdir") || Journal.isLive(tok)) continue
+            val done = try {
+                if (p.startsWith("content://")) {
+                    val u = Uri.parse(p)
+                    val exists = ctx.contentResolver.query(u, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                        null, null, null)?.use { it.count > 0 } ?: false
+                    if (!exists) true
+                    else {
+                        val ok = if (k == "out") wipeDocument(ctx, u) != Wipe.FAILED
+                                 else DocumentsContract.deleteDocument(ctx.contentResolver, u)
+                        if (ok) n++
+                        ok
+                    }
+                } else {
+                    val f = File(p)
+                    if (!f.exists()) true
+                    else {
+                        val ok = if (k == "out") { Vault.secureDelete(f); !f.exists() } else f.deleteRecursively()
+                        if (ok) n++
+                        ok
+                    }
+                }
+            } catch (_: java.io.FileNotFoundException) { true
+            } catch (_: IllegalArgumentException) { true          // เอกสารไม่มีแล้ว
+            } catch (_: Exception) { false }                       // เช่น ไม่มีสิทธิ์ – ลองครั้งหน้า
+            if (done) {
+                j.remove(tok)
+                (e["tree"] as? String)?.let { t ->                 // คืนสิทธิ์โฟลเดอร์ที่ขอไว้ตอนส่งออก
+                    try { ctx.contentResolver.releasePersistableUriPermission(Uri.parse(t),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (_: Exception) {}
+                }
+            }
+        }
+        return n
+    }
+
     fun scan(ctx: Context, files: List<File>) {
         if (files.isEmpty()) return
         try { MediaScannerConnection.scanFile(ctx, files.map { it.absolutePath }.toTypedArray(), null, null) } catch (_: Exception) {}
@@ -267,8 +311,16 @@ object Storage {
 /** ปลายทางสำหรับส่งออก/สำรอง: โฟลเดอร์ในเครื่อง (File) หรือโฟลเดอร์ผ่านหน้าต่างของระบบ (SAF) */
 sealed class Dest {
     abstract val label: String
+    /** path (ไฟล์ในเครื่อง) หรือ uri ของโฟลเดอร์นี้ – ใช้จดใน journal */
+    abstract val path: String
     abstract fun child(name: String): Dest
     abstract fun create(name: String, mime: String): Pair<OutputStream, String>
+    /** สร้างไฟล์ชื่อชั่วคราว (.bestspace-xxxx.part) – เขียน+ตรวจเสร็จแล้วค่อย commit เป็นชื่อจริง */
+    fun createTemp(): Pair<OutputStream, String> = create(Journal.partName(), "application/octet-stream")
+    /** ตั้งชื่อจริงให้ไฟล์ชั่วคราว (ไม่ทับไฟล์ที่มีอยู่ – ชื่อซ้ำจะเติม (1), (2)…) → path/uri ของไฟล์จริง */
+    abstract fun commit(tmp: String, finalName: String, mime: String): String
+    /** เปลี่ยนชื่อโฟลเดอร์นี้ (ใช้ตอนสำรองตู้เสร็จ: <ชื่อ>.part → <ชื่อ>) */
+    abstract fun renameSelf(newName: String): String
     abstract fun contains(f: File): Boolean
     /** ไฟล์ที่เขียนไม่เสร็จ (เช่น ถอดรหัสล้มเหลวกลางทาง) → เขียนทับ+ลบ ไม่ทิ้งข้อมูลครึ่งๆ กลางๆ ไว้ */
     abstract fun discard(path: String)
@@ -277,6 +329,25 @@ sealed class Dest {
 
     class Local(val dir: File) : Dest() {
         override val label get() = dir.absolutePath
+        override val path get() = dir.absolutePath
+        override fun commit(tmp: String, finalName: String, mime: String): String {
+            val src = File(tmp).toPath()
+            repeat(50) {
+                val f = com.bestspace.vault.core.Mime.uniqueFile(dir, finalName)
+                try {
+                    java.nio.file.Files.move(src, f.toPath())          // ไม่ทับไฟล์เดิม (มีอยู่แล้ว = exception)
+                    Vault.fsyncDir(dir)
+                    return f.absolutePath
+                } catch (_: java.nio.file.FileAlreadyExistsException) {}
+            }
+            throw java.io.IOException("ตั้งชื่อไฟล์ $finalName ไม่ได้")
+        }
+        override fun renameSelf(newName: String): String {
+            val to = File(dir.parentFile, newName)
+            java.nio.file.Files.move(dir.toPath(), to.toPath())
+            Vault.fsyncDir(dir.parentFile)
+            return to.absolutePath
+        }
         override fun child(name: String): Dest = Local(File(dir, name).also { it.mkdirs() })
         override fun create(name: String, mime: String): Pair<OutputStream, String> {
             dir.mkdirs()
@@ -292,6 +363,39 @@ sealed class Dest {
 
     class Saf(val ctx: Context, val doc: DocumentFile) : Dest() {
         override val label get() = doc.name ?: "โฟลเดอร์ที่เลือก"
+        override val path get() = doc.uri.toString()
+        override fun commit(tmp: String, finalName: String, mime: String): String {
+            val u = Uri.parse(tmp)
+            val renamed = try { DocumentsContract.renameDocument(ctx.contentResolver, u, finalName) } catch (_: Exception) { null }
+            if (renamed != null) return renamed.toString()
+            // ผู้ให้บริการนี้เปลี่ยนชื่อไม่ได้ → คัดลอกเป็นไฟล์ชื่อจริง + อ่านกลับเทียบ แล้วลบไฟล์ชั่วคราว
+            val (os, out) = create(finalName, mime)
+            try {
+                val h = java.security.MessageDigest.getInstance("SHA-256")
+                var n = 0L
+                os.use { o ->
+                    openRead(tmp).use { i ->
+                        val buf = ByteArray(1 shl 16)
+                        while (true) { val r = i.read(buf); if (r < 0) break; o.write(buf, 0, r); h.update(buf, 0, r); n += r }
+                        java.util.Arrays.fill(buf, 0)
+                    }
+                }
+                val b = java.security.MessageDigest.getInstance("SHA-256")
+                var m = 0L
+                openRead(out).use { i ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) { val r = i.read(buf); if (r < 0) break; b.update(buf, 0, r); m += r }
+                    java.util.Arrays.fill(buf, 0)
+                }
+                if (m != n || !java.security.MessageDigest.isEqual(h.digest(), b.digest()))
+                    throw java.io.IOException("คัดลอกเป็นชื่อจริงไม่ครบ")
+            } catch (e: Exception) { try { discard(out) } catch (_: Exception) {}; throw e }
+            discard(tmp)
+            return out
+        }
+        override fun renameSelf(newName: String): String =
+            (DocumentsContract.renameDocument(ctx.contentResolver, doc.uri, newName)
+                ?: throw java.io.IOException("ตั้งชื่อโฟลเดอร์ $newName ไม่ได้")).toString()
         override fun child(name: String): Dest =
             Saf(ctx, doc.findFile(name)?.takeIf { it.isDirectory } ?: doc.createDirectory(name)
                 ?: throw java.io.IOException("สร้างโฟลเดอร์ไม่ได้: $name"))

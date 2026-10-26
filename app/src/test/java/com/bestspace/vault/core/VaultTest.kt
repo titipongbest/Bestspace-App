@@ -106,6 +106,56 @@ class VaultTest {
         assertTrue(!File(root, "vault.json.tmp").exists() && !File(root, "index.enc.next").exists())
     }
 
+    /** ถูกขัดจังหวะกลางการนำเข้า (เข้ารหัสค้าง / ยังไม่ลงดัชนี) → ปลดล็อคครั้งหน้าเก็บกวาด ไม่แตะไฟล์ที่ลงดัชนีแล้ว */
+    @Test fun interruptedImportIsCleanedOnUnlock() {
+        val dir = tmp()
+        val root = File(dir, ".bestspace")
+        val j = Journal(File(dir, "cfg/jobs.json"))
+        val v = Vault(root, null).also { it.journal = j }
+        v.create("pass-1234", useKeyfile = false)
+        val keep = v.addFile(ByteArrayInputStream("keep".toByteArray()), "keep.txt", null, null)
+        assertTrue(j.entries().isEmpty())                                  // สำเร็จ = ไม่มีงานค้าง
+        // จำลอง: ดับหลังเขียนไฟล์เข้ารหัสเสร็จ แต่ก่อนบันทึกดัชนี + อีกไฟล์ดับกลางการเข้ารหัส (.tmp)
+        val orphan = "0123456789abcdef0123456789abcdef"
+        val half = "fedcba9876543210fedcba9876543210"
+        File(root, "files/$orphan.bsf").writeBytes(ByteArray(5000) { 1 })
+        File(root, "files/$half.tmp").writeBytes(ByteArray(3000) { 2 })
+        val me = root.canonicalPath
+        // งานของโปรเซสก่อน (ถูกฆ่าไปแล้ว) = เขียนลงไฟล์ตรงๆ ไม่ใช่งานที่ยังวิ่งอยู่
+        j.file.writeText(Json.write(linkedMapOf(
+            "a1" to linkedMapOf("k" to "vfid", "vault" to me, "fid" to orphan),
+            "a2" to linkedMapOf("k" to "vfid", "vault" to me, "fid" to half),
+            "a3" to linkedMapOf("k" to "vfid", "vault" to me, "fid" to keep),   // ดับหลังลงดัชนีแล้ว → ต้องเก็บไว้
+            "a4" to linkedMapOf("k" to "out", "p" to "/x/.bestspace-aa.part"))))  // ของงานส่งออก – ไม่ใช่หน้าที่ของตู้
+        // งานที่ยังวิ่งอยู่ในโปรเซสนี้ (เช่น หน้าจอถูกปิดแต่งานยังทำต่อ) → ห้ามแตะ
+        val running = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        File(root, "files/$running.tmp").writeBytes(ByteArray(10) { 3 })
+        j.add(linkedMapOf("k" to "vfid", "vault" to me, "fid" to running))
+        v.lock()
+        val v2 = Vault(root, null).also { it.journal = j }
+        v2.unlock("pass-1234")
+        assertEquals(2, v2.recoverInterrupted())
+        assertTrue(!File(root, "files/$orphan.bsf").exists() && !File(root, "files/$half.tmp").exists())
+        assertArrayEquals("keep".toByteArray(), v2.readBytes(keep))
+        assertTrue(File(root, "files/$running.tmp").exists())
+        assertEquals(listOf("out", "vfid"), j.entries().values.map { it["k"] }.sortedBy { it.toString() })
+    }
+
+    @Test fun backupIsAtomicAndVerified() {
+        val dir = tmp()
+        val j = Journal(File(dir, "jobs.json"))
+        val v = Vault(File(dir, ".bestspace"), null).also { it.journal = j }
+        v.create("pass-1234", useKeyfile = false)
+        val data = ByteArray(Vault.CHUNK + 99) { (it * 7).toByte() }
+        val fid = v.addFile(ByteArrayInputStream(data), "a.bin", null, null)
+        val dest = File(dir, "bk").apply { mkdirs() }
+        val t = v.backup(dest)
+        assertEquals(listOf(t.name), dest.list()!!.toList())                // ไม่มี .part ค้าง
+        assertTrue(!t.name.endsWith(".part") && j.entries().isEmpty())
+        val v2 = Vault(t, null); v2.unlock("pass-1234")
+        assertArrayEquals(data, v2.readBytes(fid))
+    }
+
     @Test fun secureDeleteReportsHonestly() {
         val dir = tmp()
         val f = File(dir, "x.jpg").apply { writeBytes(ByteArray(3000) { 7 }) }
