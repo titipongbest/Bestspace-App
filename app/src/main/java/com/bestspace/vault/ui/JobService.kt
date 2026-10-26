@@ -24,14 +24,19 @@ class JobService : Service() {
         private const val CHANNEL = "jobs"
         private const val ID = 7301
         @Volatile private var running = false
+        @Volatile private var wanted = false
 
         fun start(ctx: Context) {
+            wanted = true
             if (running) return
             try { ContextCompat.startForegroundService(ctx, Intent(ctx, JobService::class.java)) } catch (_: Exception) {}
         }
 
+        /** งานเสร็จ: ถ้าบริการยังไม่ทันเริ่ม ห้าม stopService ตอนนี้ (ระบบจะแครชแอปเพราะยังไม่ได้ startForeground)
+         *  → ปล่อยให้บริการเริ่มก่อน แล้วปิดตัวเองใน onStartCommand */
         fun stop(ctx: Context) {
-            try { ctx.stopService(Intent(ctx, JobService::class.java)) } catch (_: Exception) {}
+            wanted = false
+            if (running) try { ctx.stopService(Intent(ctx, JobService::class.java)) } catch (_: Exception) {}
         }
 
         fun update(ctx: Context, title: String, text: String, pct: Int) {
@@ -76,6 +81,7 @@ class JobService : Service() {
         } catch (_: Exception) {
             stopSelf(); return START_NOT_STICKY
         }
+        if (!wanted) { stopSelf(); return START_NOT_STICKY }      // งานจบไปก่อนบริการเริ่ม
         if (wake == null) {
             wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BestSpace:job").apply {
@@ -86,12 +92,13 @@ class JobService : Service() {
     }
 
     /** Android 15: งานประเภท dataSync จำกัดเวลา – หมดเวลาแล้วงานยังทำต่อได้ แค่ไม่มีบริการคุ้มกัน */
-    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
+    override fun onTimeout(startId: Int, fgsType: Int) { wanted = false; stopSelf() }
 
     override fun onDestroy() {
         running = false
         try { wake?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         wake = null
         super.onDestroy()
+        if (wanted) start(applicationContext)                     // งานใหม่เริ่มระหว่างที่บริการกำลังปิด
     }
 }
