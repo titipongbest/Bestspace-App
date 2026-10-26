@@ -1,42 +1,69 @@
 package com.bestspace.vault.ui
 
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), Bridge {
     private val model: VaultModel by viewModels()
+
+    private val openMulti = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.pickResult(it) }
+    private val openOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) { model.pickResult(listOfNotNull(it)) }
+    private val openTreeL = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { model.pickResult(listOfNotNull(it)) }
+    private val createL = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        model.pickResult(listOfNotNull(it))
+    }
+    private val legacyPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { model.recheckAccess() }
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { model.clipOurs = true }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // FLAG_SECURE: ห้ามแคปหน้าจอ/อัดหน้าจอ และภาพในหน้า "แอปล่าสุด" เป็นสีดำ
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
-        setContent { BestSpaceTheme { App(model) } }
+        model.bridge = this
+        setContent { BestSpaceTheme { App(model, ::requestAccess) } }
 
-        // ล็อคอัตโนมัติเมื่อไม่มีการใช้งานนาน
+        // ล็อคอัตโนมัติเมื่อไม่มีการใช้งาน (ระหว่างเล่นวิดีโอไม่นับ – เหมือนแอปคอม)
         lifecycleScope.launch {
             while (true) {
-                delay(10_000)
-                if (model.vault.isUnlocked && System.currentTimeMillis() - model.lastTouch > IDLE_MS)
-                    model.requestLock("ล็อคอัตโนมัติ – ไม่มีการใช้งาน ${IDLE_MS / 60000} นาที")
+                delay(5_000)
+                if (model.player?.isPlaying == true) model.touch()
+                if (model.vault.isUnlocked && System.currentTimeMillis() - model.lastTouch > VaultModel.IDLE_LOCK_MS)
+                    model.requestLock("ล็อคอัตโนมัติ – ไม่มีการใช้งาน ${VaultModel.IDLE_LOCK_MS / 60000} นาที")
             }
+        }
+    }
+
+    fun requestAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            for (i in Storage.accessIntents(this)) {
+                try { startActivity(i); return } catch (_: Exception) {}
+            }
+        } else {
+            legacyPerm.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
         }
     }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
-        model.lastTouch = System.currentTimeMillis()
-    }
-
-    /** ออกจากแอป / ปิดจอ / สลับแอป → ล็อคทันที (ยกเว้นตอนเปิดหน้าต่างเลือกไฟล์ของระบบ) */
-    override fun onStop() {
-        super.onStop()
-        if (!model.suppressLock && !isChangingConfigurations) model.requestLock(null)
+        model.touch()
     }
 
     override fun onStart() {
@@ -44,5 +71,33 @@ class MainActivity : ComponentActivity() {
         model.suppressLock = false
     }
 
-    companion object { const val IDLE_MS = 3 * 60 * 1000L }
+    override fun onResume() {
+        super.onResume()
+        model.recheckAccess()
+        (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.addPrimaryClipChangedListener(clipListener)
+    }
+
+    override fun onPause() {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.removePrimaryClipChangedListener(clipListener)
+        super.onPause()
+    }
+
+    /** ออกจากแอป / ปิดจอ / สลับแอป → ล็อคทันที (ยกเว้นตอนเปิดหน้าต่างเลือกไฟล์ของระบบ หรือส่งไฟล์ให้แอปอื่น) */
+    override fun onStop() {
+        super.onStop()
+        if (!model.suppressLock && !isChangingConfigurations) model.requestLock(null)
+    }
+
+    override fun onDestroy() {
+        if (model.bridge === this) model.bridge = null
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ Bridge
+    override fun openDocs(mimes: Array<String>, multiple: Boolean) {
+        if (multiple) openMulti.launch(mimes) else openOne.launch(mimes)
+    }
+    override fun openTree() = openTreeL.launch(null)
+    override fun createDoc(name: String) = createL.launch(name)
+    override fun start(intent: Intent) = startActivity(intent)
 }

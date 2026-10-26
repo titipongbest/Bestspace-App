@@ -7,30 +7,17 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import com.bestspace.vault.core.DecryptedReader
+import com.bestspace.vault.core.Mime
 import com.bestspace.vault.core.Vault
+import com.bestspace.vault.core.asLong
+import com.bestspace.vault.core.asStr
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 
-/** ชนิดไฟล์ตาม mime / นามสกุล (ตรงกับฝั่งเดสก์ท็อป) */
-enum class Kind { IMAGE, VIDEO, AUDIO, OTHER }
-
-private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
-private val VIDEO_EXT = setOf("mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi")
-private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "wav", "ogg", "opus", "flac")
-
-fun kindOf(name: String, mime: String?): Kind {
-    val m = mime ?: ""
-    val ext = name.substringAfterLast('.', "").lowercase()
-    return when {
-        m.startsWith("image/") || ext in IMAGE_EXT -> Kind.IMAGE
-        m.startsWith("video/") || ext in VIDEO_EXT -> Kind.VIDEO
-        m.startsWith("audio/") || ext in AUDIO_EXT -> Kind.AUDIO
-        else -> Kind.OTHER
-    }
-}
-
-/** ให้ MediaMetadataRetriever / MediaPlayer อ่านไฟล์ในตู้โดยถอดรหัสในหน่วยความจำ – ไม่มีไฟล์ถอดรหัสบนดิสก์ */
+/** ให้ MediaMetadataRetriever อ่านไฟล์ในตู้โดยถอดรหัสในหน่วยความจำ – ไม่มีไฟล์ถอดรหัสบนดิสก์ */
 class VaultDataSource(private val reader: DecryptedReader) : MediaDataSource() {
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (size == 0) return 0
@@ -41,15 +28,36 @@ class VaultDataSource(private val reader: DecryptedReader) : MediaDataSource() {
 }
 
 object Media {
-    const val THUMB = 320
-    const val VIEW_MAX = 2560
-    const val MAX_IMAGE_BYTES = 80L * 1024 * 1024
+    const val THUMB_SHORT = 320
+    const val MAX_PREVIEW = 200L * 1024 * 1024
+    const val MAX_TEXT = 5L * 1024 * 1024
 
-    /** ถอดรูปจากตู้ (ย่อให้ด้านยาวไม่เกิน maxSide) + หมุนตาม EXIF */
+    /** รูปแบบรูปที่ยอมให้ถอด (ดูจากเนื้อไฟล์ ไม่ใช่นามสกุล) – เหมือน SAFE_IMAGE_FORMATS ของแอปคอม */
+    fun sniffImage(head: ByteArray): String? {
+        fun at(i: Int, s: String) = head.size >= i + s.length && String(head, i, s.length, Charsets.ISO_8859_1) == s
+        return when {
+            head.size >= 3 && head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte() -> "jpeg"
+            at(0, "\u0089PNG") -> "png"
+            at(0, "GIF8") -> "gif"
+            at(0, "BM") -> "bmp"
+            at(0, "RIFF") && at(8, "WEBP") -> "webp"
+            at(4, "ftyp") && listOf("heic", "heix", "hevc", "heim", "heis", "mif1", "msf1", "avif", "avis").any { at(8, it) } -> "heif"
+            head.size >= 4 && head[0] == 0.toByte() && head[1] == 0.toByte() && head[2] == 1.toByte() && head[3] == 0.toByte() -> "ico"
+            else -> null
+        }
+    }
+
+    private fun head(r: DecryptedReader): ByteArray {
+        val b = ByteArray(32)
+        val n = r.readAt(0, b, 0, 32)
+        return if (n <= 0) ByteArray(0) else b.copyOf(n)
+    }
+
+    /** ถอดรูปจากตู้ (ด้านยาวไม่เกิน maxSide) + หมุนตาม EXIF – อ่านทีละก้อนจากตู้ ไม่มีไฟล์ถอดรหัส */
     fun decodeImage(vault: Vault, fid: String, maxSide: Int): Bitmap? {
-        val size = vault.entry(fid)["size"].let { (it as? Number)?.toLong() ?: 0L }
-        if (size > MAX_IMAGE_BYTES) return null
+        if (vault.entry(fid)["size"].asLong() > MAX_PREVIEW) return null
         vault.openReader(fid).use { r ->
+            if (sniffImage(head(r)) == null) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeStream(r.asInputStream(), null, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -62,16 +70,32 @@ object Media {
             val orient = try {
                 ExifInterface(r.asInputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             } catch (e: Exception) { ExifInterface.ORIENTATION_NORMAL }
-            val scaled = fit(bmp, maxSide)
-            return rotate(scaled, orient)
+            return rotate(fitLong(bmp, maxSide), orient)
         }
     }
 
-    private fun fit(b: Bitmap, maxSide: Int): Bitmap {
+    /** ขนาดจริงของรูป (หลังหมุน) – ใช้ตัดสินว่าต้องถอดละเอียดขึ้นตอนซูมไหม */
+    fun imageSize(vault: Vault, fid: String): Pair<Int, Int>? = try {
+        vault.openReader(fid).use { r ->
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeStream(r.asInputStream(), null, o)
+            if (o.outWidth > 0) o.outWidth to o.outHeight else null
+        }
+    } catch (e: Exception) { null }
+
+    fun fitLong(b: Bitmap, maxSide: Int): Bitmap {
         val big = maxOf(b.width, b.height)
         if (big <= maxSide) return b
         val s = maxSide.toFloat() / big
         val out = Bitmap.createScaledBitmap(b, maxOf(1, (b.width * s).toInt()), maxOf(1, (b.height * s).toInt()), true)
+        if (out !== b) b.recycle()
+        return out
+    }
+
+    private fun fitShort(b: Bitmap, short: Int): Bitmap {
+        val s = minOf(1f, short.toFloat() / maxOf(1, minOf(b.width, b.height)))
+        if (s >= 1f) return b
+        val out = Bitmap.createScaledBitmap(b, maxOf(1, Math.round(b.width * s)), maxOf(1, Math.round(b.height * s)), true)
         if (out !== b) b.recycle()
         return out
     }
@@ -93,35 +117,56 @@ object Media {
         return out
     }
 
-    /** ภาพย่อ: อ่านจากตู้ถ้ามี ไม่งั้นสร้างในหน่วยความจำแล้วเก็บแบบเข้ารหัส (.bst) – เหมือนเดสก์ท็อป */
-    fun thumb(vault: Vault, fid: String, name: String, mime: String?): Pair<Bitmap, Double?>? {
+    /** ภาพย่อ: อ่านจากตู้ถ้ามี ไม่งั้นสร้างในหน่วยความจำแล้วเก็บแบบเข้ารหัส (.bst) – เหมือนแอปคอม */
+    fun thumb(vault: Vault, fid: String): Pair<Bitmap, Double?>? {
         vault.readThumb(fid)?.let { jpeg ->
             val dur = readComment(jpeg)?.takeIf { it.startsWith("dur=") }?.substring(4)?.toDoubleOrNull()
             val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
             java.util.Arrays.fill(jpeg, 0)
             if (b != null) return b to dur
         }
-        val made: Pair<Bitmap, Double?> = when (kindOf(name, mime)) {
-            Kind.IMAGE -> (decodeImage(vault, fid, THUMB * 2) ?: return null).let { fit(it, THUMB * 2) to null }
-            Kind.VIDEO -> videoFrame(vault, fid) ?: return null
+        val e = vault.entry(fid)
+        val name = e["name"].asStr() ?: ""
+        val mime = e["mime"].asStr() ?: ""
+        val made: Pair<Bitmap, Double?> = when (Mime.kind(name, mime)) {
+            "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
+            "video" -> videoFrame(vault, fid, null)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
             else -> return null
         }
-        val jpeg = encodeJpeg(made.first, made.second?.let { "dur=" + String.format(java.util.Locale.US, "%.2f", it) })
-        try { vault.saveThumb(fid, jpeg) } catch (_: Exception) {}
-        java.util.Arrays.fill(jpeg, 0)
+        saveThumb(vault, fid, made.first, made.second)
         return made
     }
 
-    private fun videoFrame(vault: Vault, fid: String): Pair<Bitmap, Double?>? {
+    fun saveThumb(vault: Vault, fid: String, b: Bitmap, dur: Double?) {
+        val small = fitShortCopy(b)
+        val jpeg = encodeJpeg(small, dur?.let { "dur=" + String.format(Locale.US, "%.2f", it) })
+        if (small !== b) small.recycle()
+        try { vault.saveThumb(fid, jpeg) } catch (_: Exception) {}
+        java.util.Arrays.fill(jpeg, 0)
+    }
+
+    private fun fitShortCopy(b: Bitmap): Bitmap {
+        val s = minOf(1f, THUMB_SHORT.toFloat() / maxOf(1, minOf(b.width, b.height)))
+        if (s >= 1f) return b
+        return Bitmap.createScaledBitmap(b, maxOf(1, Math.round(b.width * s)), maxOf(1, Math.round(b.height * s)), true)
+    }
+
+    /** เฟรมวิดีโอ ณ เวลา atSec (null = วินาทีที่ 1 หรือเฟรมแรก) + ความยาวคลิป */
+    fun videoFrame(vault: Vault, fid: String, atSec: Double?): Pair<Bitmap, Double>? {
         val mmr = MediaMetadataRetriever()
         val src = VaultDataSource(vault.openReader(fid))
         try {
             mmr.setDataSource(src)
             val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val at = if (durMs > 3000) 1_000_000L else 0L
-            val frame = mmr.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val atUs = when {
+                atSec != null -> (atSec * 1_000_000).toLong()
+                durMs > 3000 -> 1_000_000L
+                else -> 0L
+            }
+            val frame = (if (atSec != null) mmr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                else mmr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))
                 ?: mmr.getFrameAtTime(0) ?: return null
-            return fit(frame, THUMB * 2) to durMs / 1000.0
+            return frame to durMs / 1000.0
         } catch (e: Exception) {
             return null
         } finally {
@@ -130,7 +175,7 @@ object Media {
         }
     }
 
-    /** JPEG + COM segment (เช่น dur=12.34) ต่อหลัง SOI */
+    /** JPEG + COM segment (เช่น dur=12.34) ต่อหลัง SOI – แอปคอมอ่านได้ */
     fun encodeJpeg(b: Bitmap, comment: String?): ByteArray {
         val flat = if (b.hasAlpha()) {
             Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).also {
@@ -153,23 +198,40 @@ object Media {
         while (i + 4 <= jpeg.size && jpeg[i] == 0xFF.toByte()) {
             val marker = jpeg[i + 1].toInt() and 0xFF
             val len = ((jpeg[i + 2].toInt() and 0xFF) shl 8) or (jpeg[i + 3].toInt() and 0xFF)
-            if (marker == 0xFE && i + 2 + len <= jpeg.size) return String(jpeg, i + 4, len - 2, Charsets.US_ASCII)
+            if (marker == 0xFE && i + 2 + len <= jpeg.size && len >= 2) return String(jpeg, i + 4, len - 2, Charsets.US_ASCII)
             if (marker == 0xDA || len < 2) return null
             i += 2 + len
         }
         return null
     }
 
-    fun fmtDuration(sec: Double): String {
-        val s = sec.toLong()
-        return if (s >= 3600) String.format(java.util.Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-        else String.format(java.util.Locale.US, "%d:%02d", s / 60, s % 60)
+    /** ลบ EXIF/GPS/ข้อมูลกล้องออกจากรูป (บันทึกใหม่ หมุนให้ถูกทิศ) → (ข้อมูล, นามสกุล) หรือ null ถ้าลบไม่ได้ */
+    fun stripMetadata(vault: Vault, fid: String): Pair<ByteArray, String>? {
+        val fmt = vault.openReader(fid).use { sniffImage(head(it)) } ?: return null
+        if (fmt !in setOf("jpeg", "png", "webp")) return null       // HEIC/GIF ฯลฯ: ลบไม่ได้โดยไม่แปลงไฟล์
+        val (w, h) = imageSize(vault, fid) ?: return null
+        val longSide = maxOf(w, h)
+        val px = w.toLong() * h
+        val maxSide = if (px > 40_000_000L) longSide / 2 else longSide    // กันหน่วยความจำไม่พอ (รูป 40MP+)
+        val bmp = decodeImage(vault, fid, maxOf(1, maxSide)) ?: return null
+        val bos = ByteArrayOutputStream()
+        try {
+            when (fmt) {
+                "jpeg" -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, bos)
+                "png" -> bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
+                else -> {
+                    @Suppress("DEPRECATION")
+                    val wf = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+                    bmp.compress(wf, 95, bos)
+                }
+            }
+        } finally { bmp.recycle() }
+        return bos.toByteArray() to when (fmt) { "jpeg" -> ".jpg"; "png" -> ".png"; else -> ".webp" }
     }
 
-    fun fmtSize(n: Long): String = when {
-        n >= 1L shl 30 -> String.format(java.util.Locale.US, "%.2f GB", n / 1073741824.0)
-        n >= 1L shl 20 -> String.format(java.util.Locale.US, "%.1f MB", n / 1048576.0)
-        n >= 1L shl 10 -> String.format(java.util.Locale.US, "%.0f KB", n / 1024.0)
-        else -> "$n B"
+    fun fmtDuration(sec: Double): String {
+        val s = sec.toLong().coerceAtLeast(0)
+        return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+        else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
     }
 }

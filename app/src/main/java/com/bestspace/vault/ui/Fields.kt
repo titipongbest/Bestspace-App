@@ -1,0 +1,149 @@
+package com.bestspace.vault.ui
+
+import android.graphics.Typeface
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+
+/**
+ * ช่องพิมพ์แบบ "คีย์บอร์ดไม่จำ" (IME_FLAG_NO_PERSONALIZED_LEARNING = โหมดไม่ระบุตัวตนของ Gboard ฯลฯ)
+ * – ชื่อไฟล์/รหัสผ่าน/ข้อความในตู้ ไม่ไปค้างในพจนานุกรม/คำแนะนำของคีย์บอร์ด
+ */
+@Composable
+fun IncognitoField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    password: Boolean = false,
+    autoFocus: Boolean = false,
+    onDone: (() -> Unit)? = null,
+) {
+    var show by remember { mutableStateOf(false) }
+    val change by rememberUpdatedState(onChange)
+    val done by rememberUpdatedState(onDone)
+    Column(modifier) {
+        Text(label, fontSize = 13.sp, color = Palette.Muted)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AndroidView(
+                modifier = Modifier.weight(1f),
+                factory = { ctx ->
+                    EditText(ctx).apply {
+                        setTextColor(Palette.FgInt)
+                        setHintTextColor(Palette.MutedInt)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                        isSingleLine = true
+                        imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE or
+                            EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                        inputType = typeFor(password, false)
+                        setText(value)
+                        setSelection(text.length)
+                        addTextChangedListener(object : TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                            override fun afterTextChanged(s: Editable?) { change(s?.toString() ?: "") }
+                        })
+                        setOnEditorActionListener { _, action, _ ->
+                            if (action == EditorInfo.IME_ACTION_DONE && done != null) { done?.invoke(); true } else false
+                        }
+                        if (autoFocus) post {
+                            requestFocus()
+                            (ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                                ?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
+                },
+                update = { et ->
+                    if (et.text.toString() != value) { et.setText(value); et.setSelection(et.text.length) }
+                    val t = typeFor(password, show)
+                    if (et.inputType != t) {
+                        val sel = et.selectionEnd
+                        et.inputType = t
+                        et.typeface = Typeface.DEFAULT
+                        et.setSelection(sel.coerceIn(0, et.text.length))
+                    }
+                },
+            )
+            if (password) IconButton(onClick = { show = !show }) {
+                Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "แสดงรหัส", tint = Palette.Muted)
+            }
+        }
+    }
+}
+
+private fun typeFor(password: Boolean, show: Boolean): Int = when {
+    password && show -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+    password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+}
+
+/** ช่องแก้ไขข้อความยาว (ไฟล์ .txt ในตู้) – คีย์บอร์ดไม่จำ, ไม่ส่งข้อความกลับ Compose ทุกครั้งที่พิมพ์ (เร็วกับไฟล์ใหญ่) */
+@Composable
+fun TextEditorView(
+    initial: String,
+    editable: Boolean,
+    autoFocus: Boolean,
+    onCreated: (EditText) -> Unit,
+    onDirty: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dirty by rememberUpdatedState(onDirty)
+    AndroidView(
+        modifier = modifier.fillMaxWidth(),
+        factory = { ctx ->
+            EditText(ctx).apply {
+                setTextColor(Palette.FgInt)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                gravity = Gravity.TOP or Gravity.START
+                background = null
+                val pad = (16 * resources.displayMetrics.density).toInt()
+                setPadding(pad, pad, pad, pad)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                isSingleLine = false
+                setHorizontallyScrolling(false)
+                setText(initial)
+                if (!editable) { keyListener = null; setTextIsSelectable(true) }
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: Editable?) { dirty() }
+                })
+                onCreated(this)
+                if (autoFocus && editable) post {
+                    requestFocus()
+                    (ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        },
+    )
+}

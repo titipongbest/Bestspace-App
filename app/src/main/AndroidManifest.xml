@@ -2,13 +2,26 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- ไม่ขอสิทธิ์ใดๆ: เลือกรูปผ่าน Photo Picker / เลือกไฟล์ผ่านหน้าต่างของระบบ • ไม่ใช้อินเทอร์เน็ต -->
+    <!-- ตู้อยู่ในที่เก็บข้อมูลหลัก (/storage/emulated/0/.bestspace) → ลบแอปแล้วตู้ยังอยู่
+         Android 11+: "เข้าถึงไฟล์ทั้งหมด"  •  Android 8–10: อ่าน/เขียนที่เก็บข้อมูล
+         ไม่ขอสิทธิ์อินเทอร์เน็ต – แอปทำงานออฟไลน์ทั้งหมด -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage,ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"
+        tools:ignore="ScopedStorage" />
 
-    <!-- allowBackup=false + dataExtractionRules: ห้ามระบบสำรองข้อมูลแอป (ตู้/ไฟล์กุญแจ) ขึ้นคลาวด์หรือย้ายเครื่องเอง -->
+    <!-- allowBackup=false + dataExtractionRules: ห้ามระบบสำรองข้อมูลแอปขึ้นคลาวด์/ย้ายเครื่องเอง -->
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:requestLegacyExternalStorage="true"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -19,13 +32,23 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:excludeFromRecents="false"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- ส่งไฟล์ให้แอปอื่นชั่วคราว (เปิดด้วยแอปอื่น / แชร์ .bsx) – เฉพาะโฟลเดอร์ cache ของแอป -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

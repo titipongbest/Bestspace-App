@@ -1,0 +1,179 @@
+package com.bestspace.vault.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.bestspace.vault.core.Lockout
+import kotlinx.coroutines.delay
+
+@Composable
+private fun Header(title: String, sub: String) {
+    Spacer(Modifier.height(40.dp))
+    Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(56.dp))
+    Text("BestSpace", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
+    Text(title, color = Palette.Fg, fontSize = 16.sp, textAlign = TextAlign.Center)
+    if (sub.isNotEmpty()) Text(sub, color = Palette.Muted, fontSize = 13.sp, textAlign = TextAlign.Center,
+        modifier = Modifier.padding(top = 4.dp))
+    Spacer(Modifier.height(20.dp))
+}
+
+@Composable
+fun PermissionScreen(requestAccess: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Header("ต้องอนุญาตให้เข้าถึงไฟล์", "")
+        Icon(Icons.Filled.SdStorage, null, tint = Palette.Muted, modifier = Modifier.size(40.dp))
+        Spacer(Modifier.height(12.dp))
+        Text("BestSpace เก็บตู้ไว้ที่ที่เก็บข้อมูลหลักของเครื่อง (/.bestspace) เหมือนโปรแกรมบนคอม\n\n" +
+            "• ลบแอปแล้ว ตู้และไฟล์กุญแจยังอยู่ – ติดตั้งใหม่แล้วเปิดตู้เดิมได้\n" +
+            "• ย้ายตู้ไปคอม/แฟลชไดรฟ์ได้ด้วยการคัดลอกโฟลเดอร์\n" +
+            "• ลบไฟล์ต้นฉบับแบบเขียนทับหลังเข้ารหัสได้\n\n" +
+            "Android จึงต้องให้สิทธิ์ \"เข้าถึงไฟล์ทั้งหมด\" – แอปนี้ไม่มีสิทธิ์อินเทอร์เน็ต ไฟล์ไม่ถูกส่งไปไหน",
+            color = Palette.Fg, fontSize = 15.sp)
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = requestAccess, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("อนุญาตการเข้าถึงไฟล์") }
+        Text("ในหน้าตั้งค่าที่เปิดขึ้น ให้เปิดสวิตช์ \"อนุญาตการเข้าถึงเพื่อจัดการไฟล์ทั้งหมด\" แล้วกดย้อนกลับ",
+            color = Palette.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun LocationCard(model: VaultModel) {
+    val isDefault = model.vaultDir.absolutePath == Storage.defaultVault().absolutePath
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.Panel).padding(12.dp)) {
+        Text("ตำแหน่งตู้", color = Palette.Muted, fontSize = 12.sp)
+        Text(model.vaultDir.absolutePath, color = Palette.Fg, fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { model.browseVault() }) {
+                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
+                Text("เลือกตู้อื่น / สร้างที่อื่น…")
+            }
+            if (!isDefault) TextButton(onClick = { model.useDefaultLocation() }) { Text("ใช้ตำแหน่งเริ่มต้น") }
+        }
+    }
+}
+
+@Composable
+fun SetupScreen(model: VaultModel) {
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    var useKey by remember { mutableStateOf(true) }
+    var err by remember { mutableStateOf<String?>(null) }
+    val go: () -> Unit = {
+        when {
+            p1.length < VaultModel.MIN_PASSWORD -> { err = "รหัสต้องยาวอย่างน้อย ${VaultModel.MIN_PASSWORD} ตัวอักษร" }
+            p1 != p2 -> { err = "รหัสทั้งสองช่องไม่ตรงกัน" }
+            model.busy == null -> {
+                err = null
+                val pw = p1.toCharArray(); p1 = ""; p2 = ""
+                model.create(pw, useKey)
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Header("สร้างตู้เซฟใหม่ – ตั้งรหัสผ่านหลัก", "")
+        LocationCard(model)
+        Spacer(Modifier.height(16.dp))
+        IncognitoField(p1, { p1 = it; err = null }, "รหัสผ่าน", Modifier.fillMaxWidth(), password = true)
+        Spacer(Modifier.height(8.dp))
+        IncognitoField(p2, { p2 = it; err = null }, "ยืนยันรหัสผ่าน", Modifier.fillMaxWidth(), password = true, onDone = { go() })
+        err?.let { Text(it, color = Palette.Danger, modifier = Modifier.padding(top = 6.dp)) }
+        Row(Modifier.fillMaxWidth().clickable { useKey = !useKey }.padding(top = 10.dp), verticalAlignment = Alignment.Top) {
+            Checkbox(useKey, { useKey = it })
+            Column(Modifier.padding(top = 12.dp)) {
+                Text("🔑 ใช้ไฟล์กุญแจด้วย (แนะนำ)", color = Palette.Fg)
+                Text("สร้าง bestspace.key ไว้ที่ ${Storage.keyDir().absolutePath} – คนที่ได้ไปแค่โฟลเดอร์ .bestspace " +
+                    "จะเดารหัสผ่านไม่ได้เลย (ต้องมีทั้งรหัสผ่าน + ไฟล์กุญแจ)", color = Palette.Muted, fontSize = 13.sp)
+            }
+        }
+        Text("⚠ ลืมรหัส หรือไฟล์กุญแจหาย = เปิดไฟล์ไม่ได้อีกเลย ไม่มีทางกู้คืน", color = Palette.Warn, fontSize = 13.sp,
+            modifier = Modifier.padding(vertical = 12.dp))
+        Button(onClick = { go() }, enabled = model.busy == null, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("สร้างตู้เซฟ") }
+        Spacer(Modifier.height(40.dp))
+    }
+}
+
+@Composable
+fun UnlockScreen(model: VaultModel) {
+    var pw by remember { mutableStateOf("") }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var fails by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(model.waitUntil) {
+        fails = try { model.lockout().load().fails } catch (_: Exception) { 0L }
+        while (System.currentTimeMillis() < model.waitUntil) { now = System.currentTimeMillis(); delay(500) }
+        now = System.currentTimeMillis()
+    }
+    val needsKey = remember(model.vaultDir, model.keyMissing, model.unlockMsg) { model.vault.needsKeyfile() }
+    val waitSec = ((model.waitUntil - now + 999) / 1000).coerceAtLeast(0)
+    val go: () -> Unit = {
+        if (pw.isNotEmpty() && waitSec == 0L && model.busy == null) {
+            val c = pw.toCharArray(); pw = ""
+            model.unlock(c)
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Header("ใส่รหัสผ่านเพื่อเปิดตู้" + if (needsKey) "  •  🔑 ใช้ไฟล์กุญแจ" else "", model.vaultDir.absolutePath)
+        IncognitoField(pw, { pw = it }, "รหัสผ่าน", Modifier.fillMaxWidth(), password = true, autoFocus = true, onDone = { go() })
+        val msg = if (waitSec > 0) "ใส่รหัสผิด $fails ครั้ง – รออีก ${fmtWait(waitSec)}" else model.unlockMsg
+        msg?.let {
+            Text(it, color = if (it.startsWith("✓")) Palette.Ok else if (it.startsWith("ล็อค")) Palette.Muted else Palette.Danger,
+                textAlign = TextAlign.Center, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = { go() }, enabled = pw.isNotEmpty() && waitSec == 0L && model.busy == null,
+            modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Text(if (waitSec > 0) "รออีก ${fmtWait(waitSec)}" else "ปลดล็อค")
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = { model.browseVault() }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("เลือกตู้อื่น…")
+        }
+        if (needsKey || model.keyMissing) OutlinedButton(onClick = { model.importKeyfile() }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.Key, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+            Text("เลือกไฟล์กุญแจ… (ย้ายเครื่อง/กู้จากที่สำรอง)")
+        }
+        Spacer(Modifier.height(24.dp))
+        Text("ผิดได้ ${Lockout.FREE_TRIES} ครั้ง จากนั้นต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 12.sp)
+    }
+}
+
+fun fmtWait(sec: Long): String = if (sec >= 60) "${sec / 60} นาที ${sec % 60} วินาที" else "$sec วินาที"

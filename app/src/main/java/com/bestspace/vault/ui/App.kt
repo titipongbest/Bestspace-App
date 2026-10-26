@@ -1,0 +1,314 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.bestspace.vault.ui
+
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+@Composable
+fun App(model: VaultModel, requestAccess: () -> Unit) {
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(model.notice) {
+        val n = model.notice ?: return@LaunchedEffect
+        model.notice = null
+        snack.showSnackbar(n, withDismissAction = true, duration = SnackbarDuration.Long)
+    }
+    // เต็มจอ (วิดีโอ): ซ่อนแถบระบบ + หมุนจอตามสัดส่วนคลิป
+    val act = LocalContext.current as? Activity
+    LaunchedEffect(model.fullscreen, model.fsLandscape) {
+        val a = act ?: return@LaunchedEffect
+        val c = WindowCompat.getInsetsController(a.window, a.window.decorView)
+        if (model.fullscreen) {
+            c.hide(WindowInsetsCompat.Type.systemBars())
+            c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            a.requestedOrientation = if (model.fsLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            c.show(WindowInsetsCompat.Type.systemBars())
+            a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(if (model.viewer != null) Palette.ViewBg else Palette.Bg)) {
+        Box(if (model.fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().safeDrawingPadding()) {
+            when (model.gate) {
+                Gate.PERMISSION -> PermissionScreen(requestAccess)
+                Gate.SETUP -> SetupScreen(model)
+                Gate.UNLOCK -> UnlockScreen(model)
+                Gate.MAIN -> {
+                    GalleryScreen(model)
+                    model.viewer?.let { ViewerScreen(model, it) }
+                }
+            }
+            SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
+        }
+        model.busy?.let { BusyOverlay(it, model.progress) }
+        if (model.blind) BlindOverlay()
+    }
+    model.error?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { model.error = null },
+            confirmButton = { TextButton(onClick = { model.error = null }) { Text("ตกลง") } },
+            title = { Text("แจ้งเตือน") },
+            text = { Text(msg) },
+        )
+    }
+    model.ask?.let { AskDialog(model, it) }
+}
+
+@Composable
+private fun BusyOverlay(label: String, progress: Float) {
+    Box(
+        Modifier.fillMaxSize().background(Color(0xCC000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+            if (progress >= 0f) LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.width(240.dp))
+            else CircularProgressIndicator()
+            Spacer(Modifier.height(16.dp))
+            Text(label, color = Color.White, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun BlindOverlay() {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(48.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("ล็อคแล้ว – รอให้งานที่ค้างอยู่เสร็จก่อน…", color = Color.White)
+        }
+    }
+}
+
+// ====================================================================== หน้าต่างถาม-ตอบ
+@Composable
+private fun AskDialog(model: VaultModel, a: Ask<*>) {
+    when (a) {
+        is AskConfirm -> AlertDialog(
+            onDismissRequest = { a.result.complete(false) },
+            title = { Text(a.title) },
+            text = { ScrollText(a.text) },
+            confirmButton = {
+                Button(onClick = { a.result.complete(true) },
+                    colors = if (a.danger) ButtonDefaults.buttonColors(containerColor = Palette.Danger) else ButtonDefaults.buttonColors()
+                ) { Text(a.yes) }
+            },
+            dismissButton = if (a.no != null) {
+                { TextButton(onClick = { a.result.complete(false) }) { Text(a.no ?: "") } }
+            } else null,
+        )
+        is AskChoice -> AlertDialog(
+            onDismissRequest = { a.result.complete(null) },
+            title = { Text(a.title) },
+            text = {
+                Column {
+                    ScrollText(a.text, Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { a.result.complete(true) }, modifier = Modifier.fillMaxWidth()) { Text(a.yes) }
+                    OutlinedButton(onClick = { a.result.complete(false) }, modifier = Modifier.fillMaxWidth()) { Text(a.no) }
+                    TextButton(onClick = { a.result.complete(null) }, modifier = Modifier.fillMaxWidth()) { Text(a.cancel) }
+                }
+            },
+            confirmButton = {},
+        )
+        is AskInput -> {
+            var v by remember(a) { mutableStateOf(a.initial) }
+            AlertDialog(
+                onDismissRequest = { a.result.complete(null) },
+                title = { Text(a.title) },
+                text = {
+                    Column {
+                        IncognitoField(v, { v = it }, a.label, Modifier.fillMaxWidth(), password = a.password, autoFocus = true,
+                            onDone = { a.result.complete(v) })
+                        if (a.hint.isNotEmpty()) Text(a.hint, fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(top = 6.dp))
+                    }
+                },
+                confirmButton = { Button(onClick = { a.result.complete(v) }) { Text("ตกลง") } },
+                dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },
+            )
+        }
+        is AskInfo -> AlertDialog(
+            onDismissRequest = { a.result.complete(Unit) },
+            title = { Text(a.title) },
+            text = { ScrollText(a.text) },
+            confirmButton = { Button(onClick = { a.result.complete(Unit) }) { Text("ตกลง") } },
+        )
+        is AskMove -> MoveDialog(model, a)
+        is AskClear -> ClearDialog(a)
+        is AskShareMode -> AlertDialog(
+            onDismissRequest = { a.result.complete(null) },
+            title = { Text("แชร์แบบเข้ารหัส (.bsx)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${a.count} ไฟล์ – ไฟล์ .bsx เข้ารหัส AES-256 ด้วยรหัสแชร์ ชื่อไฟล์เป็นเลขสุ่ม", color = Palette.Muted, fontSize = 14.sp)
+                    Button(onClick = { a.result.complete("apps") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("ส่งผ่านแอปอื่น (LINE, Google Drive, อีเมล…)")
+                    }
+                    OutlinedButton(onClick = { a.result.complete("folder") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("บันทึกลงโฟลเดอร์ (เช่น โฟลเดอร์ที่ซิงก์คลาวด์)")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },
+        )
+    }
+}
+
+@Composable
+private fun ScrollText(text: String, modifier: Modifier = Modifier) {
+    Box(modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(text, fontSize = 15.sp) }
+}
+
+@Composable
+private fun MoveDialog(model: VaultModel, a: AskMove) {
+    var target by remember(a) { mutableStateOf<String?>(null) }
+    var epoch by remember(a) { mutableStateOf(0) }
+    var newName by remember(a) { mutableStateOf("") }
+    val tree = remember(a, epoch) { model.folderTree(a.exclude) }
+    AlertDialog(
+        onDismissRequest = { a.result.complete(false to null) },
+        title = { Text("ย้ายไปที่…") },
+        text = {
+            Column {
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    item {
+                        FolderRow("ตู้ของฉัน", 0, target == null, home = true) { target = null }
+                    }
+                    items(tree, key = { it.first }) { (id, name, depth) ->
+                        FolderRow(name, depth + 1, target == id) { target = id }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IncognitoField(newName, { newName = it }, "โฟลเดอร์ใหม่ในที่ที่เลือก", Modifier.weight(1f))
+                    IconButton(onClick = {
+                        if (newName.isNotBlank()) {
+                            model.createFolderIn(newName.trim(), target)?.let { target = it; newName = ""; epoch++ }
+                        }
+                    }) { Icon(Icons.Filled.CreateNewFolder, "สร้าง", tint = Palette.Accent) }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { a.result.complete(true to target) }) { Text("ย้ายมาที่นี่") } },
+        dismissButton = { TextButton(onClick = { a.result.complete(false to null) }) { Text("ยกเลิก") } },
+    )
+}
+
+@Composable
+private fun FolderRow(name: String, depth: Int, selected: Boolean, home: Boolean = false, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+            .background(if (selected) Palette.Accent.copy(alpha = 0.25f) else Color.Transparent)
+            .clickable(onClick = onClick).padding(start = (8 + depth * 16).dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (home) Icons.Filled.Home else Icons.Filled.Folder, null, tint = if (home) Palette.Accent else Palette.Folder,
+            modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+    }
+}
+
+@Composable
+private fun ClearDialog(a: AskClear) {
+    var mem by remember(a) { mutableStateOf(true) }
+    var tmp by remember(a) { mutableStateOf(true) }
+    var quit by remember(a) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { a.result.complete(null) },
+        title = { Text("🧹 ล้างแคชและร่องรอย") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("ไฟล์ในตู้ไม่ถูกแตะต้อง – ล้างเฉพาะสำเนาที่ถอดรหัสแล้วและร่องรอยรอบๆ", color = Palette.Muted, fontSize = 13.sp)
+                Opt(mem, { mem = it }, "ภาพย่อ/รูป/ข้อความที่ถอดรหัสค้างในหน่วยความจำ")
+                Opt(tmp, { tmp = it }, "ไฟล์ชั่วคราวที่ถอดรหัส (เปิดด้วยแอปอื่น) + ไฟล์ .bsx ที่รอส่ง + คลิปบอร์ด")
+                Opt(quit, { quit = it }, "ล็อคและปิดแอปหลังล้าง",
+                    "ล้างหน่วยความจำได้หมดจดที่สุด – ระบบคืนหน่วยความจำทั้งหมดของแอป")
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (quit) add("quit") })
+            }) { Text("ล้างเลย") }
+        },
+        dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },
+    )
+}
+
+@Composable
+private fun Opt(v: Boolean, set: (Boolean) -> Unit, text: String, note: String = "") {
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth().clickable { set(!v) }.padding(vertical = 4.dp)) {
+        Checkbox(v, set)
+        Column(Modifier.padding(top = 12.dp)) {
+            Text(text, fontSize = 15.sp)
+            if (note.isNotEmpty()) Text(note, fontSize = 12.sp, color = Palette.Muted)
+        }
+    }
+}

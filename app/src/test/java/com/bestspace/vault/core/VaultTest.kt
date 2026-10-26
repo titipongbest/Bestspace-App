@@ -51,9 +51,38 @@ class VaultTest {
         val v = Vault(File(dir, ".bestspace"), null)
         v.create("pass-1234", useKeyfile = false)
         val fid = v.addFile(ByteArrayInputStream(byteArrayOf(1, 2, 3)), "x.bin", null, null)
-        v.deleteMany(listOf(fid))
+        v.deleteMany(listOf(fid), emptyList())
         assertTrue(!v.blob(fid).exists())
         assertTrue(v.index!!["tombstones"].asMap().containsKey(fid))
+    }
+
+    @Test fun shareAndPasswordAndText() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        v.create("pass-1234", useKeyfile = false)
+        val d = v.createFolder("ทริป", null)
+        val fid = v.addFile(ByteArrayInputStream("hello".toByteArray()), "a.txt", null, d)
+        val bsx = java.io.ByteArrayOutputStream()
+        v.exportShare(fid, bsx, "share-pw-1")
+        v.deleteMany(emptyList(), listOf(d))
+        assertTrue(v.files().isEmpty() && v.folders().isEmpty())
+        try { v.importShare(bsx.toByteArray().inputStream(), "x.bsx", "wrong", null); fail() } catch (e: WrongPassword) {}
+        val nid = v.importShare(bsx.toByteArray().inputStream(), "x.bsx", "share-pw-1", null)
+        assertArrayEquals("hello".toByteArray(), v.readBytes(nid))
+        assertEquals("bsx", v.entry(nid)["origin"])
+        v.changePassword("pass-1234", "new-pass-99")
+        v.lock()
+        try { v.unlock("pass-1234"); fail() } catch (e: WrongPassword) {}
+        v.unlock("new-pass-99")
+        assertArrayEquals("hello".toByteArray(), v.readBytes(nid))
+        val r = v.replaceBytes(nid, "แก้ไข".toByteArray())
+        assertEquals("แก้ไข", String(v.readBytes(r)))
+        val t = TextCodec.decode("ไทย\r\nTIS".toByteArray(charset("x-windows-874")))
+        assertEquals("cp874", t.enc); assertTrue(t.crlf && t.exact)
+        val lo = Lockout(v, File(dir, "cfg"))
+        repeat(3) { lo.failed() }
+        assertTrue(lo.waitLeft() > 25)
+        assertEquals(3L, lo.succeeded().sinceOk)
     }
 
     /** ตู้ที่สร้างจากโปรแกรมบนคอม (Python) ต้องเปิดได้ในมือถือ */
