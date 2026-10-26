@@ -447,6 +447,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         vault.sessionTouch(true)
         enterMain()
         reportConflicts(report)
+        val keys = vault.keyfilePaths()
+        if (keys.size > 1) show(AskInfo("พบไฟล์กุญแจหลายไฟล์",
+            "ตู้นี้เปิดได้ด้วยไฟล์กุญแจที่อยู่ในเครื่อง ${keys.size} ไฟล์:\n   " + keys.joinToString("\n   ") { it.path } +
+                "\n\nถ้าตั้งใจเก็บกุญแจไว้นอกเครื่อง ต้องย้ายออกทุกไฟล์ (สำเนาที่ชื่อขึ้นต้นด้วย bestspace และลงท้าย .key ในหน้าแรกของที่เก็บข้อมูลหลักใช้เปิดตู้ได้ทั้งหมด)"))
         if (st.sinceOk > 0) {
             val whenS = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date((st.lastFail * 1000).toLong()))
             show(AskInfo("มีคนพยายามเปิดตู้", "ตั้งแต่เปิดตู้ครั้งก่อน มีการใส่รหัสผ่านผิด ${st.sinceOk} ครั้ง\nครั้งล่าสุด: $whenS\n\n" +
@@ -490,6 +494,13 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val sec = src?.let { Keyfiles.read(it) } ?: throw VaultException("ไม่พบไฟล์กุญแจของตู้นี้")
         val uri = pickCreate("bestspace-${Keyfiles.fp(sec)}.key") ?: return
         Storage.docToFile(app, uri)?.let { f ->
+            val kd = vault.keyDir?.let { try { it.canonicalPath } catch (_: Exception) { it.absolutePath } }
+            val parent = try { f.parentFile?.canonicalPath } catch (_: Exception) { f.parentFile?.absolutePath }
+            if (kd != null && parent == kd) {
+                try { android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri) } catch (_: Exception) {}
+                throw VaultException("ที่นี่คือที่เดียวกับไฟล์กุญแจตัวจริง – สำรองไว้ที่นี่ไม่มีประโยชน์ และทำให้ลบกุญแจไม่หมด\n" +
+                    "เลือกโฟลเดอร์อื่น เช่น Download แล้วค่อยย้ายไปเก็บในคอม/แฟลชไดรฟ์/คลาวด์")
+            }
             if (f.absolutePath.startsWith(vault.root.absolutePath)) {
                 try { android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri) } catch (_: Exception) {}
                 throw VaultException("ห้ามเก็บไฟล์กุญแจไว้ในโฟลเดอร์ .bestspace – เลือกที่อื่น")
@@ -1184,9 +1195,20 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             "\n\nเข้ารหัส AES-256-GCM ด้วยคีย์เฉพาะไฟล์นี้"))
     }
 
+    private fun keyfileSummary(): String {
+        if (!vault.needsKeyfile()) return "ไม่ได้ใช้ – ตู้นี้เปิดได้ด้วยรหัสผ่านอย่างเดียว (เพิ่มได้ที่เมนู ⋮ → เพิ่มไฟล์กุญแจ)"
+        val all = vault.keyfilePaths()
+        return when (all.size) {
+            0 -> "ไม่พบ!"
+            1 -> all[0].path
+            else -> "พบ ${all.size} ไฟล์ที่เปิดตู้นี้ได้ (ต้องย้าย/ลบทุกไฟล์ ตู้ถึงจะเปิดด้วยรหัสอย่างเดียวไม่ได้):\n   " +
+                all.joinToString("\n   ") { it.path }
+        }
+    }
+
     fun securityInfo() = flow {
         show(AskInfo("ความปลอดภัย",
-            "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: ${if (vault.needsKeyfile()) (vault.keyfilePath()?.path ?: "ไม่พบ!") else "ไม่ได้ใช้"}\n\n" +
+            "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: ${keyfileSummary()}\n\n" +
                 "• เข้ารหัส AES-256-GCM ทุกไฟล์ (คีย์แยกต่อไฟล์) • รหัสผ่าน: scrypt (N=2^17)\n" +
                 "• ดู/เล่น/แก้ไขในแอป: ถอดรหัสในหน่วยความจำเท่านั้น ไม่มีไฟล์ถอดรหัสลงเครื่อง\n" +
                 "• ห้ามแคปหน้าจอ/อัดหน้าจอ • ภาพในหน้าแอปล่าสุดเป็นสีดำ\n" +

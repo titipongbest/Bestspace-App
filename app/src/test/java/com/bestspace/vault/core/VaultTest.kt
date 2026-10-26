@@ -46,6 +46,25 @@ class VaultTest {
         try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
     }
 
+    /** สำเนากุญแจชื่อ bestspace*.key ในที่เก็บกุญแจ = ยังเปิดได้ → ต้องรายงานทุกไฟล์ให้ผู้ใช้เห็น */
+    @Test fun keyfileCopiesAreAllReported() {
+        val dir = tmp()
+        val keys = File(dir, "keys")
+        val v = Vault(File(dir, ".bestspace"), keys)
+        v.create("pass-1234", useKeyfile = true)
+        val main = File(keys, "bestspace.key")
+        main.copyTo(File(keys, "bestspace-${v.keyfileFp()}.key"))
+        File(keys, "other.key").writeText(main.readText())                // ชื่อไม่ขึ้นต้นด้วย bestspace = ไม่นับ
+        assertEquals(2, v.keyfilePaths().size)
+        v.lock()
+        main.delete()
+        v.unlock("pass-1234")                                             // สำเนายังเปิดได้
+        assertEquals(1, v.keyfilePaths().size)
+        v.lock()
+        v.keyfilePaths().forEach { it.delete() }
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+    }
+
     @Test fun deleteLeavesTombstone() {
         val dir = tmp()
         val v = Vault(File(dir, ".bestspace"), null)
