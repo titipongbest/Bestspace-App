@@ -115,8 +115,7 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
         if (model.blind) BlindOverlay(jv)
     }
     // ระหว่างนำเข้า/ส่งออก: จอไม่ดับเอง (จอดับ = แอปไปอยู่เบื้องหลัง) + ปุ่มย้อนกลับไม่ปิดแอป
-    val act = LocalContext.current as? Activity
-    val keepOn = model.busy != null && jv != null
+    val keepOn = model.busy != null && model.jobView != null
     DisposableEffect(keepOn) {
         if (keepOn) act?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { act?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -170,8 +169,7 @@ private fun JobOverlay(j: JobView) {
             LinearProgressIndicator(progress = { j.fileFrac.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().height(4.dp), color = Palette.Muted, trackColor = Palette.Panel2)
             Spacer(Modifier.height(22.dp))
-            Text("⚠ อย่าปิดแอปจนกว่าจะเสร็จ – จอจะไม่ดับเองระหว่างทำงาน
-" +
+            Text("⚠ อย่าปิดแอปจนกว่าจะเสร็จ – จอจะไม่ดับเองระหว่างทำงาน\n" +
                 "ถ้าถูกขัดจังหวะ (แบตหมด/แอปถูกปิด) ไฟล์ที่ทำเสร็จแล้วไม่เสียหาย และไฟล์ที่ค้างครึ่งทางจะถูกเก็บกวาดให้อัตโนมัติ",
                 color = Palette.Warn, fontSize = 12.sp)
         }
