@@ -71,7 +71,7 @@ jobs:
           "$AAPT" dump permissions out/*.apk > perms.txt
           cat perms.txt
           grep -q "MANAGE_EXTERNAL_STORAGE" perms.txt     # ตรวจว่าอ่านรายการสิทธิ์ได้จริง
-          if grep -q "android.permission.INTERNET" perms.txt; then echo "::error::APK มีสิทธิ์ INTERNET"; exit 1; fi
+          if grep -qE "android.permission.(INTERNET|ACCESS_NETWORK_STATE)" perms.txt; then echo "::error::APK มีสิทธิ์เครือข่าย"; exit 1; fi
           echo "::notice title=APK permissions::$(grep -o 'name=.[A-Za-z0-9_.]*' perms.txt | sed 's/name=.//' | tr '\n' ' ')"
 
       - uses: actions/upload-artifact@v4

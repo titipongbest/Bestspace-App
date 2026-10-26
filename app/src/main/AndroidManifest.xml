@@ -16,6 +16,11 @@
         android:maxSdkVersion="29"
         tools:ignore="ScopedStorage" />
 
+    <!-- ไลบรารีเล่นวิดีโอ (media3) ขอสิทธิ์ดูสถานะเครือข่ายมาด้วย – แอปนี้ไม่ใช้เครือข่ายเลย จึงตัดออก -->
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
+
     <!-- allowBackup=false + dataExtractionRules: ห้ามระบบสำรองข้อมูลแอปขึ้นคลาวด์/ย้ายเครื่องเอง -->
     <application
         android:allowBackup="false"
