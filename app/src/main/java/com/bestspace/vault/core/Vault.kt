@@ -75,10 +75,7 @@ object Keyfiles {
         return null
     }
 
-    fun pathOf(dir: File?, fp: String): File? = allOf(dir, fp).firstOrNull()
-
-    /** ทุกไฟล์ใน dir ที่เปิดตู้ลายนิ้วมือ fp ได้ (ชื่อ bestspace*.key ทุกชื่อ เช่น bestspace.key, bestspace-<fp>.key) */
-    fun allOf(dir: File?, fp: String): List<File> = candidates(dir).filter { read(it)?.let { s -> fp(s) == fp } == true }
+    fun pathOf(dir: File?, fp: String): File? = candidates(dir).firstOrNull { read(it)?.let { s -> fp(s) == fp } == true }
 
     /** วางกุญแจลง dir โดยไม่ทับกุญแจอื่น (bestspace.key หรือ bestspace-<fp>.key) */
     fun install(dir: File, secret: ByteArray): File {
@@ -372,8 +369,6 @@ class Vault(val root: File, val keyDir: File?) {
 
     /** ไฟล์กุญแจที่ตู้นี้ใช้อยู่ (ไว้สำรอง) */
     fun keyfilePath(): File? = keyfileFp()?.let { Keyfiles.pathOf(keyDir, it) }
-    /** ทุกไฟล์กุญแจที่แอปจะใช้เปิดตู้นี้ได้ (ถ้ามีหลายไฟล์ ต้องลบทุกไฟล์ถึงจะเปิดไม่ได้) */
-    fun keyfilePaths(): List<File> = keyfileFp()?.let { Keyfiles.allOf(keyDir, it) } ?: emptyList()
 
     private fun mixKeyfile(kek: ByteArray, secret: ByteArray?): ByteArray {
         if (secret == null) return kek
