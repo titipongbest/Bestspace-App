@@ -272,6 +272,8 @@ sealed class Dest {
     abstract fun contains(f: File): Boolean
     /** ไฟล์ที่เขียนไม่เสร็จ (เช่น ถอดรหัสล้มเหลวกลางทาง) → เขียนทับ+ลบ ไม่ทิ้งข้อมูลครึ่งๆ กลางๆ ไว้ */
     abstract fun discard(path: String)
+    /** อ่านไฟล์ที่เพิ่งเขียนกลับมา (ตรวจว่าส่งออกครบถูกต้อง) */
+    abstract fun openRead(path: String): java.io.InputStream
 
     class Local(val dir: File) : Dest() {
         override val label get() = dir.absolutePath
@@ -280,8 +282,10 @@ sealed class Dest {
             dir.mkdirs()
             val f = com.bestspace.vault.core.Mime.uniqueFile(dir, name)
             if (!f.createNewFile()) throw java.io.IOException("สร้างไฟล์ไม่ได้: ${f.name}")
-            return FileOutputStream(f) to f.absolutePath
+            val fo = FileOutputStream(f)
+            return SyncOnClose(fo, fo.fd) to f.absolutePath
         }
+        override fun openRead(path: String): java.io.InputStream = File(path).inputStream()
         override fun contains(f: File) = f.absolutePath.startsWith(dir.absolutePath.trimEnd('/') + "/") || f.absolutePath == dir.absolutePath
         override fun discard(path: String) { Vault.secureDelete(File(path)) }
     }
@@ -293,9 +297,13 @@ sealed class Dest {
                 ?: throw java.io.IOException("สร้างโฟลเดอร์ไม่ได้: $name"))
         override fun create(name: String, mime: String): Pair<OutputStream, String> {
             val f = doc.createFile(mime, name) ?: throw java.io.IOException("สร้างไฟล์ไม่ได้: $name")
+            val pfd = try { ctx.contentResolver.openFileDescriptor(f.uri, "w") } catch (e: Exception) { null }
+            if (pfd != null) return SyncOnClose(FileOutputStream(pfd.fileDescriptor), pfd.fileDescriptor, pfd) to f.uri.toString()
             val os = ctx.contentResolver.openOutputStream(f.uri, "w") ?: throw java.io.IOException("เขียนไฟล์ไม่ได้: $name")
             return os to f.uri.toString()
         }
+        override fun openRead(path: String): java.io.InputStream =
+            ctx.contentResolver.openInputStream(Uri.parse(path)) ?: throw java.io.IOException("อ่านไฟล์ที่ส่งออกไม่ได้")
         override fun contains(f: File) = false
         override fun discard(path: String) { Storage.wipeDocument(ctx, Uri.parse(path)) }
     }
@@ -304,6 +312,20 @@ sealed class Dest {
         fun fromTree(ctx: Context, uri: Uri): Dest? {
             Storage.treeToFile(uri)?.let { f -> if (f.isDirectory && f.canWrite()) return Local(f) }
             return DocumentFile.fromTreeUri(ctx, uri)?.let { Saf(ctx, it) }
+        }
+    }
+}
+
+/** ปิดไฟล์แล้วสั่งเขียนลงดิสก์จริง (fsync) – ไฟดับหลังส่งออกจะไม่ได้ไฟล์ว่าง/ครึ่งๆ */
+class SyncOnClose(out: OutputStream, private val fd: java.io.FileDescriptor,
+                  private val owner: java.io.Closeable? = null) : java.io.FilterOutputStream(out) {
+    override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len) }
+    override fun close() {
+        try {
+            out.flush()
+            try { fd.sync() } catch (_: Exception) {}     // ผู้ให้บริการบางราย (คลาวด์) sync ไม่ได้ – ตรวจด้วยการอ่านกลับแทน
+        } finally {
+            try { out.close() } finally { owner?.close() }
         }
     }
 }

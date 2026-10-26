@@ -954,33 +954,69 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         if (dest.contains(vault.root)) throw VaultException("ห้ามส่งออกไปในโฟลเดอร์ตู้ – เลือกที่อื่น")
         var kept = 0
         val written = ArrayList<File>()
+        val failed = ArrayList<String>()
+        var okCount = 0
         task("กำลังถอดรหัส…", true) { rep ->
             for ((i, p) in items.withIndex()) {
                 val (fid, path) = p
                 val e = entryOf(fid) ?: continue
                 rep.label("ถอดรหัส ${i + 1}/${items.size}  ${e.name}")
                 rep.frac(i.toFloat() / items.size)
-                var d = dest
-                for (part in path) d = d.child(Mime.safeName(part))
-                val res = if (strip && e.kind == "image") Media.stripMetadata(vault, fid) else null
-                if (strip && e.kind == "image" && res == null) kept++
-                if (res != null) {
-                    val stem = Mime.safeName(e.name).substringBeforeLast('.', Mime.safeName(e.name))
-                    val (os, path2) = d.create(stem + res.second, Mime.guess(stem + res.second, null))
-                    try { os.use { it.write(res.first) } }
-                    catch (ex: Exception) { d.discard(path2); throw ex }
-                    finally { java.util.Arrays.fill(res.first, 0) }
-                    if (d is Dest.Local) written.add(File(path2))
-                } else {
-                    val (os, path2) = d.create(Mime.safeName(e.name), e.mime)
-                    try { os.use { o -> vault.decryptTo(fid, o) } }
-                    catch (ex: Exception) { d.discard(path2); throw ex }      // ไม่ทิ้งไฟล์ถอดรหัสครึ่งๆ ไว้
-                    if (d is Dest.Local) written.add(File(path2))
+                try {
+                    var d = dest
+                    for (part in path) d = d.child(Mime.safeName(part))
+                    val res = if (strip && e.kind == "image") Media.stripMetadata(vault, fid) else null
+                    if (strip && e.kind == "image" && res == null) kept++
+                    val out = if (res != null) {
+                        val stem = Mime.safeName(e.name).substringBeforeLast('.', Mime.safeName(e.name))
+                        try { writeVerified(d, stem + res.second, Mime.guess(stem + res.second, null)) { it.write(res.first) } }
+                        finally { java.util.Arrays.fill(res.first, 0) }
+                    } else {
+                        writeVerified(d, Mime.safeName(e.name), e.mime) { o -> vault.decryptTo(fid, o) }
+                    }
+                    if (d is Dest.Local) written.add(File(out))
+                    okCount++
+                } catch (ex: Exception) {
+                    if (ex is CancellationException) throw ex
+                    failed.add("${e.name}: ${ex.message ?: ex.javaClass.simpleName}")
                 }
             }
             Storage.scan(app, written)
         }
-        notice = "ส่งออก ${items.size} ไฟล์แล้ว" + if (kept > 0) " ($kept รูปลบข้อมูลไม่ได้ เช่น HEIC – ส่งออกแบบเดิม)" else ""
+        val extra = if (kept > 0) "\n($kept รูปลบข้อมูลแฝงไม่ได้ เช่น HEIC – ส่งออกแบบเดิม)" else ""
+        if (failed.isEmpty()) notice = "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)" + extra.replace("\n", " ")
+        else show(AskInfo("ส่งออกไม่ครบ", "สำเร็จ $okCount จาก ${items.size} ไฟล์ (ไฟล์ที่สำเร็จตรวจอ่านกลับแล้วตรงทุกไบต์)\n\n" +
+            "ไม่สำเร็จ ${failed.size} ไฟล์ (ลบไฟล์ที่เขียนไม่ครบทิ้งแล้ว):\n" + failed.take(15).joinToString("\n") + extra))
+    }
+
+    /** เขียนไฟล์ส่งออก → sync ลงดิสก์ → อ่านกลับมาเทียบ SHA-256 กับข้อมูลที่เขียน
+     *  ไม่ตรง/ผิดพลาด = เขียนทับ+ลบไฟล์นั้นทิ้ง แล้วแจ้งว่าไม่สำเร็จ → คืน path/uri ของไฟล์ที่สำเร็จ */
+    private fun writeVerified(d: Dest, name: String, mime: String, body: (java.io.OutputStream) -> Unit): String {
+        val (os, path) = d.create(name, mime)
+        try {
+            val wrote = java.security.MessageDigest.getInstance("SHA-256")
+            var n = 0L
+            java.security.DigestOutputStream(os, wrote).use { o ->
+                body(object : java.io.FilterOutputStream(o) {
+                    override fun write(b: ByteArray, off: Int, len: Int) { o.write(b, off, len); n += len }
+                    override fun write(b: Int) { o.write(b); n++ }
+                    override fun close() {}
+                })
+            }
+            val back = java.security.MessageDigest.getInstance("SHA-256")
+            var m = 0L
+            d.openRead(path).use { ins ->
+                val buf = ByteArray(1 shl 16)
+                while (true) { val r = ins.read(buf); if (r < 0) break; back.update(buf, 0, r); m += r }
+                java.util.Arrays.fill(buf, 0)
+            }
+            if (m != n || !java.security.MessageDigest.isEqual(wrote.digest(), back.digest()))
+                throw java.io.IOException("ไฟล์ที่เขียนไม่ตรงกับต้นฉบับ (เขียน $n ไบต์ อ่านกลับได้ $m ไบต์)")
+            return path
+        } catch (ex: Exception) {
+            try { d.discard(path) } catch (_: Exception) {}
+            throw ex
+        }
     }
 
     fun shareItems(ids: List<String>) = flow {
