@@ -298,8 +298,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         synchronized(thumbs) { old.addAll(thumbs.values.map { it.bitmap }); thumbs.clear() }
         synchronized(liveBitmaps) { liveBitmaps.mapNotNullTo(old) { it.get() }; liveBitmaps.clear() }
         // ทับพิกเซลของภาพย่อ/รูปที่ถอดรหัสไว้ (หลังหน้าแกลเลอรี/หน้าดูรูปหายจากจอแล้ว)
-        Handler(Looper.getMainLooper()).postDelayed({ old.forEach { b -> try { if (!b.isRecycled) { b.eraseColor(0); b.recycle() } } catch (_: Exception) {} } }, 800)
+        Handler(Looper.getMainLooper()).postDelayed({ old.forEach { Media.wipeBitmap(it) } }, 800)
         gate = if (!Storage.hasAccess(app)) Gate.PERMISSION else if (vault.exists()) Gate.UNLOCK else Gate.SETUP
+        error = null; notice = null                 // ข้อความค้างอาจมีชื่อไฟล์ – ไม่ให้โผล่บนหน้าล็อค
         blind = false; pendingLock = false
         unlockMsg = reason
         refreshWait()
@@ -432,6 +433,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         }
         val st = lo.succeeded()
         refreshWait()
+        try { File(vault.root, ".nomedia").createNewFile() } catch (_: Exception) {}   // ตู้จากคอม: กันแอปแกลเลอรีสแกน
         vault.sessionTouch(true)
         enterMain()
         reportConflicts(report)
@@ -519,22 +521,43 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "• หลังจากนี้ต้องมีทั้งรหัสผ่าน + ไฟล์กุญแจ จึงจะเปิดตู้ได้\n" +
                 "• คนที่ได้ไปแค่โฟลเดอร์ .bestspace จะเดารหัสผ่านไม่ได้\n" +
                 "• master key จะถูกเปลี่ยนใหม่ด้วย: สำเนาตู้ที่อาจหลุดไปก่อนหน้านี้ เปิดข้อมูลใหม่ไม่ได้", "เพิ่ม"))) return@flow
+        checkLockout()
         val pw = show(AskInput("ยืนยันรหัสผ่าน", "รหัสผ่านปัจจุบัน", password = true)) ?: return@flow
         val r = task("กำลังเพิ่มไฟล์กุญแจ + เปลี่ยน master key…", true) { rep ->
             try { "ok" to vault.addKeyfile(pw) { rep.frac(it) } } catch (e: WrongPassword) { "wrong" to null }
         }
-        if (r.first == "wrong") throw VaultException("รหัสผ่านไม่ถูกต้อง")
+        if (r.first == "wrong") wrongInSession()
         notice = "🔑 ตู้นี้ใช้ไฟล์กุญแจแล้ว"
         promptKeyBackup(r.second ?: vault.keyfilePath(), first = r.second != null)
     }
 
+    /** ใส่รหัสผิดถี่เกินไป (รวมการเดาผ่านหน้าเปลี่ยนรหัส/เพิ่มไฟล์กุญแจ) → ห้ามลองจนกว่าจะครบเวลา */
+    private fun checkLockout() {
+        val left = lockout().waitLeft()
+        if (left > 0) throw VaultException("ใส่รหัสผ่านผิดหลายครั้ง – รออีก ${fmtWait(left.toLong() + 1)} แล้วลองใหม่")
+    }
+
+    /** รหัสผิดระหว่างเปิดตู้อยู่ = นับรวมกับหน้าปลดล็อค (กันคนหยิบมือถือที่เปิดตู้ค้างไว้มาเดารหัส) */
+    private fun wrongInSession(): Nothing {
+        val st = lockout().failed()
+        refreshWait()
+        val left = lockout().waitLeft()
+        throw VaultException("รหัสผ่านปัจจุบันไม่ถูกต้อง" +
+            if (left > 0) " – ใส่ผิด ${st.fails} ครั้ง ต้องรอ ${fmtWait(left.toLong() + 1)}" else " (นับรวมกับการใส่รหัสผิดที่หน้าปลดล็อค)")
+    }
+
     fun changePassword() = flow {
+        checkLockout()
         val old = show(AskInput("เปลี่ยนรหัสผ่าน", "รหัสผ่านปัจจุบัน", password = true)) ?: return@flow
         val new = askNewPassword("เปลี่ยนรหัสผ่าน", "รหัสผ่านใหม่") ?: return@flow
-        val ok = task("กำลังเปลี่ยนรหัส…", true) { rep ->
+        checkLockout()
+        val ok = task("กำลังเปลี่ยนรหัส + หมุน master key…", true) { rep ->
             try { vault.changePassword(old, new) { rep.frac(it) }; true } catch (e: WrongPassword) { false }
         }
-        show(AskInfo("เปลี่ยนรหัสผ่าน", if (ok) "เปลี่ยนรหัสผ่านแล้ว" else "รหัสผ่านปัจจุบันไม่ถูกต้อง"))
+        if (!ok) wrongInSession()
+        show(AskInfo("เปลี่ยนรหัสผ่าน", "เปลี่ยนรหัสผ่านแล้ว\n\n• master key ถูกเปลี่ยนใหม่ และ vault.json / index.enc เดิมถูกเขียนทับก่อนแทนที่\n" +
+            "• สำเนาตู้ที่เคยสำรอง/ซิงก์ไว้ก่อนหน้านี้ ยังเปิดได้ด้วยรหัสเดิม – ถ้ารหัสเดิมรั่ว ให้ลบสำเนาเก่าเหล่านั้นด้วย\n" +
+            "• ถ้าใช้ตู้นี้บนเครื่องอื่นผ่านคลาวด์ เครื่องนั้นต้องล็อคแล้วเปิดใหม่ด้วยรหัสใหม่"))
     }
 
     private suspend fun askNewPassword(title: String, label: String): String? {
@@ -625,7 +648,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 if (gen != lockGen || !vault.isUnlocked) return@withContext null
                 synchronized(thumbs) { thumbs[fid] }?.let { return@withContext it }
                 val r = try { Media.thumb(vault, fid) } catch (e: Throwable) { null } ?: return@withContext null
-                if (gen != lockGen) { r.first.recycle(); return@withContext null }
+                if (gen != lockGen) { Media.wipeBitmap(r.first); return@withContext null }
                 val t = Thumb(r.first.asImageBitmap(), r.first, r.second)
                 synchronized(thumbs) { thumbs[fid] = t }
                 t
@@ -710,7 +733,23 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         importSources(sources, base)
     }
 
-    private suspend fun importSources(sources: List<Source>, base: File?) {
+    /** ไฟล์ของตู้เอง (ในโฟลเดอร์ตู้) หรือไฟล์กุญแจ – ห้ามนำเข้า/ลบ (ลบแล้วตู้เปิดไม่ได้อีก) */
+    private fun isVaultOwn(f: File?): Boolean {
+        if (f == null) return false
+        val p = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
+        val root = try { vault.root.canonicalPath } catch (_: Exception) { vault.root.absolutePath }
+        if (p == root || p.startsWith("$root/")) return true
+        val n = f.name.lowercase()
+        return n.startsWith("bestspace") && n.endsWith(".key")
+    }
+
+    private suspend fun importSources(all: List<Source>, base: File?) {
+        val sources = all.filter { !isVaultOwn(it.file) }
+        val skipped = all.size - sources.size
+        if (sources.isEmpty()) {
+            show(AskInfo("นำเข้าไม่ได้", "ไฟล์ที่เลือกเป็นไฟล์ของตู้เองหรือไฟล์กุญแจ – นำเข้าไม่ได้ (ถ้าลบ ตู้จะเปิดไม่ได้อีก)"))
+            return
+        }
         val dest = if (query.isNotBlank()) null else folder
         val notes = Storage.wipeNotes().joinToString("\n") { "• $it" }
         val wipe = show(AskChoice("ลบต้นฉบับ?",
@@ -718,7 +757,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "แนะนำ: ลบ – เขียนทับเนื้อไฟล์ ทับชื่อไฟล์ แล้วลบ + ล้างภาพย่อ/รายการในแกลเลอรีของระบบ\n\nข้อจำกัด:\n$notes",
             "เข้ารหัส + ลบต้นฉบับ", "เข้ารหัส เก็บต้นฉบับไว้")) ?: return
         val errors = ArrayList<String>()
+        if (skipped > 0) errors.add("⚠ ข้าม $skipped ไฟล์ที่เป็นไฟล์ของตู้เอง/ไฟล์กุญแจ (ห้ามนำเข้า)")
         var wiped = 0
+        var deletedOnly = 0
         task("กำลังเข้ารหัส…", true) { rep ->
             val made = HashMap<List<String>, String?>()
             fun folderFor(path: List<String>): String? {
@@ -732,10 +773,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             val total = sources.sumOf { it.size }.coerceAtLeast(1)
             var doneBytes = 0L
             for ((i, s) in sources.withIndex()) {
+                val srcHash = java.security.MessageDigest.getInstance("SHA-256")
+                var fid = ""
                 try {
                     val fd = folderFor(s.folderPath)
-                    s.open(app).use { input ->
-                        vault.addFile(input, s.name, s.mime, fd, s.size) { pct ->
+                    fid = s.open(app).use { input ->
+                        vault.addFile(java.security.DigestInputStream(input, srcHash), s.name, s.mime, fd, s.size) { pct ->
                             rep.label("เข้ารหัส ${i + 1}/${sources.size}  ${s.name}  $pct")
                         }
                     }
@@ -748,12 +791,34 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     rep.frac(doneBytes.toFloat() / total)
                 }
                 if (wipe) {
-                    val ok = when {
-                        s.file != null -> Storage.wipeFile(app, s.file)
-                        s.uri != null -> Storage.wipeDocument(app, s.uri, s.size)
-                        else -> false
+                    // ตรวจว่าสำเนาที่เข้ารหัสถอดกลับได้ตรงกับต้นฉบับทุกไบต์ ก่อนทำลายต้นฉบับ
+                    rep.label("ตรวจสำเนาที่เข้ารหัส ${i + 1}/${sources.size}  ${s.name}")
+                    val encHash = java.security.MessageDigest.getInstance("SHA-256")
+                    val verified = try {
+                        vault.decryptTo(fid, object : java.io.OutputStream() {
+                            override fun write(b: Int) { encHash.update(b.toByte()) }
+                            override fun write(b: ByteArray, off: Int, len: Int) { encHash.update(b, off, len) }
+                        })
+                        java.security.MessageDigest.isEqual(srcHash.digest(), encHash.digest())
+                    } catch (e: Exception) { false }
+                    if (!verified) {
+                        errors.add("⚠ ${s.name}: ตรวจสำเนาที่เข้ารหัสไม่ผ่าน – ไม่ได้ลบต้นฉบับ (ลองนำเข้าใหม่)")
+                        continue
                     }
-                    if (ok) wiped++ else errors.add("⚠ ${s.name}: เข้ารหัสแล้ว แต่ลบต้นฉบับไม่ได้ (เช่น ไฟล์บนคลาวด์) – ต้นฉบับยังอยู่")
+                    rep.label("ลบต้นฉบับแบบเขียนทับ ${i + 1}/${sources.size}  ${s.name}")
+                    val r = when {
+                        s.file != null -> Storage.wipeFile(app, s.file)
+                        s.uri != null -> Storage.wipeDocument(app, s.uri)
+                        else -> Storage.Wipe.FAILED
+                    }
+                    when (r) {
+                        Storage.Wipe.OK -> wiped++
+                        Storage.Wipe.DELETED_ONLY -> {
+                            deletedOnly++
+                            errors.add("⚠ ${s.name}: ลบต้นฉบับแล้ว แต่เขียนทับเนื้อไฟล์ไม่ได้ (ข้อมูลเดิมอาจกู้คืนได้ด้วยเครื่องมือพิเศษ)")
+                        }
+                        Storage.Wipe.FAILED -> errors.add("⚠ ${s.name}: เข้ารหัสแล้ว แต่ลบต้นฉบับไม่ได้ (เช่น ไฟล์บนคลาวด์) – ต้นฉบับยังอยู่")
+                    }
                 }
             }
             if (wipe && base != null) {
@@ -902,13 +967,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 if (res != null) {
                     val stem = Mime.safeName(e.name).substringBeforeLast('.', Mime.safeName(e.name))
                     val (os, path2) = d.create(stem + res.second, Mime.guess(stem + res.second, null))
-                    os.use { it.write(res.first) }
-                    java.util.Arrays.fill(res.first, 0)
+                    try { os.use { it.write(res.first) } }
+                    catch (ex: Exception) { d.discard(path2); throw ex }
+                    finally { java.util.Arrays.fill(res.first, 0) }
                     if (d is Dest.Local) written.add(File(path2))
                 } else {
                     val (os, path2) = d.create(Mime.safeName(e.name), e.mime)
                     try { os.use { o -> vault.decryptTo(fid, o) } }
-                    catch (ex: Exception) { if (d is Dest.Local) Vault.secureDelete(File(path2)); throw ex }
+                    catch (ex: Exception) { d.discard(path2); throw ex }      // ไม่ทิ้งไฟล์ถอดรหัสครึ่งๆ ไว้
                     if (d is Dest.Local) written.add(File(path2))
                 }
             }
@@ -1046,13 +1112,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             viewer = null; releasePlayer()
             val old: List<Bitmap>
             synchronized(thumbs) { old = thumbs.values.map { it.bitmap }; thumbs.clear() }
-            Handler(Looper.getMainLooper()).postDelayed({ old.forEach { b -> try { if (!b.isRecycled) { b.eraseColor(0); b.recycle() } } catch (_: Exception) {} } }, 800)
+            Handler(Looper.getMainLooper()).postDelayed({ old.forEach { Media.wipeBitmap(it) } }, 800)
             thumbEpoch++
         }
         if ("tmp" in opts) clearClipboard(true)
         task("กำลังล้าง…") {
             if ("tmp" in opts) { wipeTemp(); report.add("ไฟล์ชั่วคราว (เปิดด้วยแอปอื่น / .bsx ที่แชร์) + คลิปบอร์ด: ล้างแล้ว") }
             if ("mem" in opts) { System.gc(); report.add("หน่วยความจำ: ล้างภาพย่อ/รูปที่ถอดรหัสแล้ว") }
+            if ("systhumbs" in opts) report.add("ภาพย่อของระบบ (.thumbnails): เขียนทับ+ลบ ${Storage.wipeAllSystemThumbs()} ไฟล์")
         }
         if ("quit" in opts) { lockNow(null); bridge?.let { b -> (b as? android.app.Activity)?.finishAndRemoveTask() }; android.os.Process.killProcess(android.os.Process.myPid()); return@flow }
         refresh()
@@ -1089,7 +1156,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val r = task("กำลังบันทึกภาพปก…") {
             val fr = Media.videoFrame(vault, fid, posSec) ?: throw VaultException("ดึงเฟรมจากวิดีโอนี้ไม่ได้")
             Media.saveThumb(vault, fid, fr.first, fr.second)
-            fr.first.recycle()
+            Media.wipeBitmap(fr.first)
             true
         }
         if (r) { dropThumb(fid); thumbEpoch++; refresh(); notice = "✓ ตั้งภาพปกเป็นเฟรมที่ ${Media.fmtDuration(posSec)} แล้ว" }

@@ -27,8 +27,23 @@ class VaultDataSource(private val reader: DecryptedReader) : MediaDataSource() {
     override fun close() = reader.close()
 }
 
+/** ByteArrayOutputStream ที่ทับข้อมูลในบัฟเฟอร์ทิ้งได้ (ภาพย่อ/รูปที่ถอดรหัสไม่ค้างในหน่วยความจำ) */
+class WipingBytes(size: Int = 64 * 1024) : java.io.ByteArrayOutputStream(size) {
+    fun wipe() { java.util.Arrays.fill(buf, 0.toByte()); count = 0 }
+}
+
 object Media {
     const val THUMB_SHORT = 320
+
+    /** ทับพิกเซลด้วยสีดำแล้วคืนหน่วยความจำ (ภาพที่ถอดรหัสแล้ว) – ภาพแก้ไม่ได้ (immutable) จะคืนหน่วยความจำอย่างเดียว */
+    fun wipeBitmap(b: Bitmap?) {
+        if (b == null || b.isRecycled) return
+        try { if (b.isMutable) b.eraseColor(0) } catch (_: Exception) {}
+        try { b.recycle() } catch (_: Exception) {}
+    }
+
+    /** ถอดเป็นภาพที่แก้ได้ (mutable) เพื่อให้ทับพิกเซลทิ้งได้ตอนล็อค */
+    private fun mutableOpts() = BitmapFactory.Options().apply { inMutable = true }
     const val MAX_PREVIEW = 200L * 1024 * 1024
     const val MAX_TEXT = 5L * 1024 * 1024
 
@@ -65,7 +80,7 @@ object Media {
             while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
             r.pos = 0
             val bmp = BitmapFactory.decodeStream(r.asInputStream(), null,
-                BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+                mutableOpts().apply { inSampleSize = sample }) ?: return null
             r.pos = 0
             val orient = try {
                 ExifInterface(r.asInputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
@@ -88,7 +103,7 @@ object Media {
         if (big <= maxSide) return b
         val s = maxSide.toFloat() / big
         val out = Bitmap.createScaledBitmap(b, maxOf(1, (b.width * s).toInt()), maxOf(1, (b.height * s).toInt()), true)
-        if (out !== b) b.recycle()
+        if (out !== b) wipeBitmap(b)
         return out
     }
 
@@ -96,7 +111,7 @@ object Media {
         val s = minOf(1f, short.toFloat() / maxOf(1, minOf(b.width, b.height)))
         if (s >= 1f) return b
         val out = Bitmap.createScaledBitmap(b, maxOf(1, Math.round(b.width * s)), maxOf(1, Math.round(b.height * s)), true)
-        if (out !== b) b.recycle()
+        if (out !== b) wipeBitmap(b)
         return out
     }
 
@@ -113,7 +128,7 @@ object Media {
             else -> return b
         }
         val out = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
-        if (out !== b) b.recycle()
+        if (out !== b) wipeBitmap(b)
         return out
     }
 
@@ -121,7 +136,7 @@ object Media {
     fun thumb(vault: Vault, fid: String): Pair<Bitmap, Double?>? {
         vault.readThumb(fid)?.let { jpeg ->
             val dur = readComment(jpeg)?.takeIf { it.startsWith("dur=") }?.substring(4)?.toDoubleOrNull()
-            val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, mutableOpts())
             java.util.Arrays.fill(jpeg, 0)
             if (b != null) return b to dur
         }
@@ -140,7 +155,7 @@ object Media {
     fun saveThumb(vault: Vault, fid: String, b: Bitmap, dur: Double?) {
         val small = fitShortCopy(b)
         val jpeg = encodeJpeg(small, dur?.let { "dur=" + String.format(Locale.US, "%.2f", it) })
-        if (small !== b) small.recycle()
+        if (small !== b) wipeBitmap(small)
         try { vault.saveThumb(fid, jpeg) } catch (_: Exception) {}
         java.util.Arrays.fill(jpeg, 0)
     }
@@ -182,15 +197,20 @@ object Media {
                 val c = Canvas(it); c.drawColor(Color.rgb(37, 41, 53)); c.drawBitmap(b, 0f, 0f, null)
             }
         } else b
-        val bos = ByteArrayOutputStream()
+        val bos = WipingBytes()
         flat.compress(Bitmap.CompressFormat.JPEG, 82, bos)
-        if (flat !== b) flat.recycle()
+        if (flat !== b) wipeBitmap(flat)
         val raw = bos.toByteArray()
+        bos.wipe()
         if (comment == null || raw.size < 2) return raw
         val c = comment.toByteArray(Charsets.US_ASCII)
         val len = c.size + 2
         val seg = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), (len shr 8).toByte(), (len and 0xFF).toByte()) + c
-        return raw.copyOfRange(0, 2) + seg + raw.copyOfRange(2, raw.size)
+        val head = raw.copyOfRange(0, 2); val tail = raw.copyOfRange(2, raw.size)
+        java.util.Arrays.fill(raw, 0)
+        val out = head + seg + tail
+        java.util.Arrays.fill(tail, 0)
+        return out
     }
 
     fun readComment(jpeg: ByteArray): String? {
@@ -214,7 +234,7 @@ object Media {
         val px = w.toLong() * h
         val maxSide = if (px > 40_000_000L) longSide / 2 else longSide    // กันหน่วยความจำไม่พอ (รูป 40MP+)
         val bmp = decodeImage(vault, fid, maxOf(1, maxSide)) ?: return null
-        val bos = ByteArrayOutputStream()
+        val bos = WipingBytes(1 shl 20)
         try {
             when (fmt) {
                 "jpeg" -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, bos)
@@ -225,8 +245,10 @@ object Media {
                     bmp.compress(wf, 95, bos)
                 }
             }
-        } finally { bmp.recycle() }
-        return bos.toByteArray() to when (fmt) { "jpeg" -> ".jpg"; "png" -> ".png"; else -> ".webp" }
+        } finally { wipeBitmap(bmp) }
+        val data = bos.toByteArray()
+        bos.wipe()
+        return data to when (fmt) { "jpeg" -> ".jpg"; "png" -> ".png"; else -> ".webp" }
     }
 
     fun fmtDuration(sec: Double): String {

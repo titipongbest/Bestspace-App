@@ -132,36 +132,119 @@ object Storage {
         return p.removePrefix(root).trim('/').lowercase() in STANDARD
     }
 
-    /** เขียนทับ + เปลี่ยนชื่อ + ลบ แล้วลบออกจากฐานข้อมูลสื่อของระบบ (ภาพย่อ/รายการในแกลเลอรี) */
-    fun wipeFile(ctx: Context, f: File): Boolean {
+    /** ผลการลบต้นฉบับ: เขียนทับ+ลบครบ / ลบได้แต่เขียนทับไม่ได้ / ลบไม่ได้ */
+    enum class Wipe { OK, DELETED_ONLY, FAILED }
+
+    /** รากของ volume ที่ไฟล์อยู่ (/storage/emulated/0 หรือ /storage/XXXX-XXXX) */
+    private fun volumeRootOf(f: File): File? {
+        val p = f.absolutePath
+        val main = mainRoot().absolutePath.trimEnd('/')
+        if (p.startsWith("$main/")) return mainRoot()
+        val parts = p.split('/').filter { it.isNotEmpty() }
+        return if (parts.size >= 2 && parts[0] == "storage") File("/storage/${parts[1]}") else null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun mediaIds(ctx: Context, path: String): List<Long> {
+        val out = ArrayList<Long>()
+        try {
+            ctx.contentResolver.query(MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DATA}=?", arrayOf(path), null)?.use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    /** ภาพย่อที่ระบบ (MediaProvider) สร้างเก็บไว้ของไฟล์นี้ – ถูกสร้างทันทีที่เปิดดูรูปในหน้าต่างเลือกไฟล์/แกลเลอรี
+     *  Android 10+: <volume>/Pictures|Movies|Music/.thumbnails/<id>.jpg  •  Android 9 ลงไป: ตาราง Thumbnails (DCIM/.thumbnails) */
+    @Suppress("DEPRECATION")
+    private fun systemThumbsOf(ctx: Context, f: File): List<File> {
+        val out = ArrayList<File>()
+        val ids = mediaIds(ctx, f.absolutePath)
+        val vol = volumeRootOf(f) ?: mainRoot()
+        for (id in ids) {
+            for (dir in listOf("Pictures", "Movies", "Music", "DCIM")) {
+                val t = File(vol, "$dir/.thumbnails/$id.jpg")
+                if (t.isFile) out.add(t)
+            }
+            if (Build.VERSION.SDK_INT < 29) {
+                for ((uri, col) in listOf(MediaStore.Images.Thumbnails.EXTERNAL_CONTENT_URI to MediaStore.Images.Thumbnails.IMAGE_ID,
+                    MediaStore.Video.Thumbnails.EXTERNAL_CONTENT_URI to MediaStore.Video.Thumbnails.VIDEO_ID)) {
+                    try {
+                        ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), "$col=?", arrayOf(id.toString()), null)
+                            ?.use { c -> while (c.moveToNext()) c.getString(0)?.let { p -> File(p).takeIf { it.isFile }?.let(out::add) } }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        return out
+    }
+
+    /** ลบต้นฉบับแบบทำลายทิ้ง (เท่าที่ระบบทำได้):
+     *  1) เขียนทับ+ลบภาพย่อที่ระบบเก็บไว้ของไฟล์นี้ (ต้องทำก่อน – พอลบไฟล์แล้วระบบจะลบภาพย่อแบบธรรมดา ไม่เขียนทับ)
+     *  2) เขียนทับเนื้อไฟล์ → ตัดขนาด → เปลี่ยนชื่อสุ่ม 3 รอบ → ลบ
+     *  3) ลบรายการออกจากฐานข้อมูลสื่อของระบบ (ชื่อไฟล์/วันที่/ตำแหน่งที่ถ่ายในฐานข้อมูลของแกลเลอรี) */
+    fun wipeFile(ctx: Context, f: File): Wipe {
         val path = f.absolutePath
-        Vault.secureDelete(f)
+        for (t in systemThumbsOf(ctx, f)) Vault.secureDelete(t)
+        val overwritten = Vault.secureDelete(f)
         try {
             @Suppress("DEPRECATION")
             ctx.contentResolver.delete(MediaStore.Files.getContentUri("external"), "${MediaStore.MediaColumns.DATA}=?", arrayOf(path))
         } catch (_: Exception) {}
         try { MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null) } catch (_: Exception) {}
-        return !f.exists()
+        return when {
+            f.exists() -> Wipe.FAILED
+            overwritten -> Wipe.OK
+            else -> Wipe.DELETED_ONLY
+        }
     }
 
-    /** ต้นฉบับที่ไม่ใช่ไฟล์ในเครื่อง (เช่น SD card ผ่าน SAF): เขียนทับผ่าน Uri แล้วลบ */
-    fun wipeDocument(ctx: Context, uri: Uri, size: Long): Boolean = try {
-        if (size > 0) {
+    /** ต้นฉบับที่ไม่ใช่ไฟล์ที่เข้าถึงตรงได้ (เช่น SD card ผ่าน SAF): เขียนทับผ่าน Uri (ขนาดจริงจาก fd) แล้วลบ */
+    fun wipeDocument(ctx: Context, uri: Uri): Wipe {
+        var overwritten = false
+        try {
             ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                FileOutputStream(pfd.fileDescriptor).use { o ->
-                    var left = size
-                    val buf = ByteArray(1 shl 20)
-                    while (left > 0) {
-                        val n = minOf(left, buf.size.toLong()).toInt()
-                        java.security.SecureRandom().nextBytes(buf)
-                        o.write(buf, 0, n); left -= n
+                val size = pfd.statSize
+                if (size >= 0) {
+                    FileOutputStream(pfd.fileDescriptor).use { o ->
+                        var left = size
+                        val buf = ByteArray(1 shl 20)
+                        val rnd = java.security.SecureRandom()
+                        while (left > 0) {
+                            val n = minOf(left, buf.size.toLong()).toInt()
+                            rnd.nextBytes(buf)
+                            o.write(buf, 0, n); left -= n
+                        }
+                        o.flush(); pfd.fileDescriptor.sync()
                     }
-                    o.flush(); pfd.fileDescriptor.sync()
+                    overwritten = true
                 }
             }
+        } catch (_: Exception) {}
+        var deleted = try {
+            DocumentsContract.isDocumentUri(ctx, uri) && DocumentsContract.deleteDocument(ctx.contentResolver, uri)
+        } catch (_: Exception) { false }
+        if (!deleted) deleted = try { ctx.contentResolver.delete(uri, null, null) > 0 } catch (_: Exception) { false }
+        return when {
+            !deleted -> Wipe.FAILED          // (ถ้าเขียนทับได้แล้ว เนื้อหาเดิมถูกทำลาย แต่ยังมีไฟล์ค้างให้ลบเอง)
+            overwritten -> Wipe.OK
+            else -> Wipe.DELETED_ONLY
         }
-        DocumentsContract.deleteDocument(ctx.contentResolver, uri)
-    } catch (e: Exception) { false }
+    }
+
+    /** ภาพย่อทั้งหมดที่ระบบเก็บไว้ (ทุก volume) – ระบบสร้างใหม่เองเมื่อจำเป็น */
+    fun systemThumbDirs(): List<File> {
+        val vols = (listOf(mainRoot()) + (File("/storage").listFiles()?.filter {
+            it.isDirectory && it.name != "emulated" && it.name != "self" && it.canRead()
+        } ?: emptyList()))
+        return vols.flatMap { v -> listOf("Pictures", "Movies", "Music", "DCIM").map { File(v, "$it/.thumbnails") } }.filter { it.isDirectory }
+    }
+
+    fun wipeAllSystemThumbs(): Int {
+        var n = 0
+        for (d in systemThumbDirs()) d.walkBottomUp().forEach { f -> if (f.isFile) { Vault.secureDelete(f); n++ } }
+        return n
+    }
 
     fun scan(ctx: Context, files: List<File>) {
         if (files.isEmpty()) return
@@ -187,6 +270,8 @@ sealed class Dest {
     abstract fun child(name: String): Dest
     abstract fun create(name: String, mime: String): Pair<OutputStream, String>
     abstract fun contains(f: File): Boolean
+    /** ไฟล์ที่เขียนไม่เสร็จ (เช่น ถอดรหัสล้มเหลวกลางทาง) → เขียนทับ+ลบ ไม่ทิ้งข้อมูลครึ่งๆ กลางๆ ไว้ */
+    abstract fun discard(path: String)
 
     class Local(val dir: File) : Dest() {
         override val label get() = dir.absolutePath
@@ -198,6 +283,7 @@ sealed class Dest {
             return FileOutputStream(f) to f.absolutePath
         }
         override fun contains(f: File) = f.absolutePath.startsWith(dir.absolutePath.trimEnd('/') + "/") || f.absolutePath == dir.absolutePath
+        override fun discard(path: String) { Vault.secureDelete(File(path)) }
     }
 
     class Saf(val ctx: Context, val doc: DocumentFile) : Dest() {
@@ -208,9 +294,10 @@ sealed class Dest {
         override fun create(name: String, mime: String): Pair<OutputStream, String> {
             val f = doc.createFile(mime, name) ?: throw java.io.IOException("สร้างไฟล์ไม่ได้: $name")
             val os = ctx.contentResolver.openOutputStream(f.uri, "w") ?: throw java.io.IOException("เขียนไฟล์ไม่ได้: $name")
-            return os to (f.name ?: name)
+            return os to f.uri.toString()
         }
         override fun contains(f: File) = false
+        override fun discard(path: String) { Storage.wipeDocument(ctx, Uri.parse(path)) }
     }
 
     companion object {

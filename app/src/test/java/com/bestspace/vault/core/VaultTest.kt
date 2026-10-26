@@ -85,6 +85,35 @@ class VaultTest {
         assertEquals(3L, lo.succeeded().sinceOk)
     }
 
+    /** เปลี่ยนรหัสแล้วเครื่องดับตรงจังหวะที่เขียนทับไฟล์เดิมไปแล้ว → เปิดใหม่ต้องกู้ได้ */
+    @Test fun passwordChangeCrashRecovery() {
+        val dir = tmp()
+        val root = File(dir, ".bestspace")
+        val v = Vault(root, null)
+        v.create("pass-1234", useKeyfile = false)
+        val fid = v.addFile(ByteArrayInputStream("data".toByteArray()), "a.txt", null, null)
+        v.changePassword("pass-1234", "new-pass-99")
+        v.lock()
+        // จำลอง: vault.json ใหม่อยู่ใน .tmp แต่ vault.json ถูกเขียนทับด้วยข้อมูลสุ่มแล้ว (ดับก่อน rename)
+        File(root, "vault.json").copyTo(File(root, "vault.json.tmp"))
+        Vault.overwriteInPlace(File(root, "vault.json"))
+        // จำลอง: index.enc เดิมถูกเขียนทับแล้ว แต่ .next ยังไม่ถูก rename
+        File(root, "index.enc").copyTo(File(root, "index.enc.next"))
+        Vault.overwriteInPlace(File(root, "index.enc"))
+        val v2 = Vault(root, null)
+        v2.unlock("new-pass-99")
+        assertArrayEquals("data".toByteArray(), v2.readBytes(fid))
+        assertTrue(!File(root, "vault.json.tmp").exists() && !File(root, "index.enc.next").exists())
+    }
+
+    @Test fun secureDeleteReportsHonestly() {
+        val dir = tmp()
+        val f = File(dir, "x.jpg").apply { writeBytes(ByteArray(3000) { 7 }) }
+        assertTrue(Vault.secureDelete(f))
+        assertTrue(!f.exists() && dir.listFiles()!!.isEmpty())          // ไม่มีไฟล์ชื่อสุ่มค้าง
+        assertTrue(Vault.secureDelete(File(dir, "missing")))
+    }
+
     /** ตู้ที่สร้างจากโปรแกรมบนคอม (Python) ต้องเปิดได้ในมือถือ */
     @Test fun opensDesktopVault() {
         val src = File(javaClass.classLoader!!.getResource("desktop_vault/vault.json")!!.toURI()).parentFile!!

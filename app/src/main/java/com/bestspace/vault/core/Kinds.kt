@@ -144,7 +144,10 @@ object TextCodec {
         val t = if (crlf) text.replace("\n", "\r\n") else text
         fun enc8(withBom: Boolean): ByteArray {
             val body = t.toByteArray(Charsets.UTF_8)
-            return if (withBom) byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + body else body
+            if (!withBom) return body
+            val out = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + body
+            java.util.Arrays.fill(body, 0)
+            return out
         }
         return when (enc) {
             "utf-8-sig" -> enc8(true) to enc

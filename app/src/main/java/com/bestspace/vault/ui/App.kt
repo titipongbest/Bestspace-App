@@ -68,6 +68,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 @Composable
 fun App(model: VaultModel, requestAccess: () -> Unit) {
     val snack = remember { SnackbarHostState() }
+    LaunchedEffect(model.gate) { snack.currentSnackbarData?.dismiss() }   // ล็อคแล้วไม่ให้ข้อความเดิมค้างบนจอ
     LaunchedEffect(model.notice) {
         val n = model.notice ?: return@LaunchedEffect
         model.notice = null
@@ -281,6 +282,7 @@ private fun ClearDialog(a: AskClear) {
     var mem by remember(a) { mutableStateOf(true) }
     var tmp by remember(a) { mutableStateOf(true) }
     var quit by remember(a) { mutableStateOf(false) }
+    var sys by remember(a) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { a.result.complete(null) },
         title = { Text("🧹 ล้างแคชและร่องรอย") },
@@ -289,13 +291,16 @@ private fun ClearDialog(a: AskClear) {
                 Text("ไฟล์ในตู้ไม่ถูกแตะต้อง – ล้างเฉพาะสำเนาที่ถอดรหัสแล้วและร่องรอยรอบๆ", color = Palette.Muted, fontSize = 13.sp)
                 Opt(mem, { mem = it }, "ภาพย่อ/รูป/ข้อความที่ถอดรหัสค้างในหน่วยความจำ")
                 Opt(tmp, { tmp = it }, "ไฟล์ชั่วคราวที่ถอดรหัส (เปิดด้วยแอปอื่น) + ไฟล์ .bsx ที่รอส่ง + คลิปบอร์ด")
+                Opt(sys, { sys = it }, "ภาพย่อทั้งหมดที่ระบบเก็บไว้ (Pictures/Movies/DCIM/.thumbnails)",
+                    "รวมภาพย่อของรูป/วิดีโอต้นฉบับที่เคยเปิดดูก่อนนำเข้าตู้ – ระบบจะสร้างใหม่เองเมื่อจำเป็น " +
+                        "(ภาพย่อในแอปแกลเลอรีของผู้ผลิต/Google Photos แอปนี้เข้าไม่ถึง)")
                 Opt(quit, { quit = it }, "ล็อคและปิดแอปหลังล้าง",
                     "ล้างหน่วยความจำได้หมดจดที่สุด – ระบบคืนหน่วยความจำทั้งหมดของแอป")
             }
         },
         confirmButton = {
             Button(onClick = {
-                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (quit) add("quit") })
+                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (sys) add("systhumbs"); if (quit) add("quit") })
             }) { Text("ล้างเลย") }
         },
         dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },

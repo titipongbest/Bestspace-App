@@ -251,23 +251,41 @@ class Vault(val root: File, val keyDir: File?) {
             return String(CharArray(b.size) { NAME_CHARS[(b[it].toInt() and 0xff) % NAME_CHARS.length] })
         }
 
+        /** เขียนทับเนื้อไฟล์ทั้งไฟล์ด้วยข้อมูลสุ่ม + sync (ไฟล์ยังอยู่ ขนาดเท่าเดิม) → true = เขียนทับครบ */
+        fun overwriteInPlace(f: File): Boolean = try {
+            RandomAccessFile(f, "rw").use { raf ->
+                var left = raf.length()
+                val buf = ByteArray(minOf(CHUNK.toLong(), maxOf(1L, left)).toInt())
+                while (left > 0) {
+                    val n = minOf(left, buf.size.toLong()).toInt()
+                    rng.nextBytes(buf)
+                    raf.write(buf, 0, n); left -= n
+                }
+                raf.fd.sync()
+            }
+            true
+        } catch (e: Exception) { false }
+
         /** ลบแบบทำลายทิ้ง (เหมือน secure_delete): เขียนทับสุ่ม → ตัดขนาด → เปลี่ยนชื่อสุ่ม 3 รอบ → ลบ
-         *  ไม่ตาม symlink • ข้อจำกัด: หน่วยความจำแฟลช (wear-leveling) อาจยังเก็บข้อมูลเก่า */
-        fun secureDelete(f: File) {
+         *  ไม่ตาม symlink • คืน true เฉพาะเมื่อเขียนทับเนื้อไฟล์ครบ "และ" ลบได้ (ไม่รายงานว่าสำเร็จถ้าแค่ลบได้)
+         *  ข้อจำกัด: หน่วยความจำแฟลช (wear-leveling / f2fs เขียนที่ใหม่) อาจยังเก็บข้อมูลเก่า */
+        fun secureDelete(f: File): Boolean {
             val p = f.toPath()
-            if (!Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
-            if (Files.isSymbolicLink(p) || !Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { f.delete(); return }
+            if (!Files.exists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true
+            if (Files.isSymbolicLink(p) || !Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { f.delete(); return false }
             var cur = f
+            var overwritten = false
             try {
                 RandomAccessFile(f, "rw").use { raf ->
                     var left = raf.length()
-                    val buf = ByteArray(CHUNK)
+                    val buf = ByteArray(minOf(CHUNK.toLong(), maxOf(1L, left)).toInt())
                     while (left > 0) {
-                        val n = minOf(left, CHUNK.toLong()).toInt()
+                        val n = minOf(left, buf.size.toLong()).toInt()
                         rng.nextBytes(buf)
                         raf.write(buf, 0, n); left -= n
                     }
                     raf.fd.sync()
+                    overwritten = true
                     raf.setLength(0)
                     raf.fd.sync()
                 }
@@ -279,6 +297,20 @@ class Vault(val root: File, val keyDir: File?) {
             } finally {
                 cur.delete()
                 if (cur != f) f.delete()
+            }
+            return overwritten && !cur.exists() && !f.exists()
+        }
+
+        /** แทนที่ไฟล์สำคัญ (vault.json) แบบกันไฟดับ + เขียนทับของเดิมก่อน:
+         *  เขียน .tmp → sync → เขียนทับเนื้อไฟล์เดิมด้วยข้อมูลสุ่ม → rename .tmp ทับ
+         *  (ถ้าเครื่องดับหลังเขียนทับ ก่อน rename → meta() กู้จาก .tmp ให้) */
+        fun replaceSecure(f: File, data: ByteArray) {
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            FileOutputStream(tmp).use { it.write(data); it.fd.sync() }
+            if (f.exists()) overwriteInPlace(f)
+            if (!tmp.renameTo(f)) {
+                f.delete()
+                if (!tmp.renameTo(f)) throw VaultException("บันทึก ${f.name} ไม่สำเร็จ")
             }
         }
     }
@@ -297,7 +329,22 @@ class Vault(val root: File, val keyDir: File?) {
 
     val isUnlocked get() = master != null
     fun exists() = metaFile.exists()
-    fun meta(): MutableMap<String, Any?> = Json.obj(String(metaFile.readBytes(), Charsets.UTF_8))
+    fun meta(): MutableMap<String, Any?> {
+        try {
+            val m = Json.obj(String(metaFile.readBytes(), Charsets.UTF_8))
+            if (m.containsKey("master")) return m
+            throw CorruptData("vault.json เสียหาย")
+        } catch (e: Exception) {
+            // เครื่องดับระหว่างเปลี่ยนรหัส (เขียนทับ vault.json เดิมแล้ว แต่ยังไม่ได้ rename ไฟล์ใหม่) → กู้จาก .tmp
+            val tmp = File(root, "vault.json.tmp")
+            val m = try { Json.obj(String(tmp.readBytes(), Charsets.UTF_8)) } catch (_: Exception) { null }
+            if (m != null && m.containsKey("master") && metaFile.exists()) {
+                if (!tmp.renameTo(metaFile)) { metaFile.delete(); tmp.renameTo(metaFile) }
+                return m
+            }
+            throw e
+        }
+    }
     fun needsKeyfile(): Boolean = try { meta().containsKey("keyfile") } catch (e: Exception) { false }
     fun keyfileFp(): String? = try { meta()["keyfile"].asMap()["fp"].asStr() } catch (e: Exception) { null }
 
@@ -331,7 +378,8 @@ class Vault(val root: File, val keyDir: File?) {
         return out
     }
 
-    private fun writeMeta(password: String, master: ByteArray, secret: ByteArray?, progress: ((Float) -> Unit)?) {
+    private fun writeMeta(password: String, master: ByteArray, secret: ByteArray?, progress: ((Float) -> Unit)?,
+                          secureReplace: Boolean = false) {
         val salt = Crypto.random(16)
         val kdf = kdfDefault()
         val kek = mixKeyfile(deriveKey(password, salt, kdf, progress), secret)
@@ -342,7 +390,8 @@ class Vault(val root: File, val keyDir: File?) {
         val meta = linkedMapOf<String, Any?>("app" to "BestSpace", "version" to 1L, "kdf" to kdf,
             "master" to linkedMapOf("nonce" to Crypto.b64(nonce), "ct" to Crypto.b64(ct)))
         if (secret != null) meta["keyfile"] = linkedMapOf("fp" to Keyfiles.fp(secret))
-        atomicWrite(metaFile, Json.write(meta).toByteArray(Charsets.UTF_8))
+        val data = Json.write(meta).toByteArray(Charsets.UTF_8)
+        if (secureReplace) replaceSecure(metaFile, data) else atomicWrite(metaFile, data)
     }
 
     // ------------------------------------------------------------------ สร้าง / ปลดล็อค / ล็อค
@@ -428,7 +477,10 @@ class Vault(val root: File, val keyDir: File?) {
             val nxt = File(root, "index.enc.next")
             val sealed = sealIndex(idx, newMaster)
             atomicWrite(nxt, sealed)
-            writeMeta(new, newMaster, secret) { p -> progress?.invoke(0.5f + p / 2) }
+            // vault.json เดิม (master เก่าห่อด้วยรหัสเก่า) ถูกเขียนทับก่อนแทนที่ – กันกู้จากพื้นที่ว่างของดิสก์
+            writeMeta(new, newMaster, secret, { p -> progress?.invoke(0.5f + p / 2) }, secureReplace = true)
+            // index.enc เดิม (คีย์ไฟล์ห่อด้วย master เก่า) เขียนทับก่อน rename – ถ้าดับตรงนี้ เปิดใหม่จะกู้จาก .next ได้
+            overwriteInPlace(indexFile)
             if (!nxt.renameTo(indexFile)) { indexFile.delete(); nxt.renameTo(indexFile) }
             diskSig = sig(sealed)
             Crypto.wipe(oldMaster)

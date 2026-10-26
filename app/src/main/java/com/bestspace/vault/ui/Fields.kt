@@ -31,6 +31,40 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
+ * EditText ที่ปลอดภัยขึ้น:
+ * • คัดลอก/ตัด → ติดป้าย "ข้อมูลอ่อนไหว" ให้คลิปบอร์ด: คีย์บอร์ด (Gboard/Samsung) ไม่เก็บลงประวัติคลิปบอร์ด
+ *   และ Android 13+ ไม่แสดงตัวอย่างข้อความบนจอ
+ * • ไม่บันทึกข้อความลง saved-state ของระบบ (ตอนแอปถูกปิดเบื้องหลัง)
+ */
+class SecureEditText(ctx: android.content.Context) : EditText(ctx) {
+    init {
+        isSaveEnabled = false
+        freezesText = false
+    }
+
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (id == android.R.id.copy || id == android.R.id.cut) {
+            val t = text ?: return super.onTextContextMenuItem(id)
+            val a = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+            val b = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
+            if (b > a) {
+                val clip = android.content.ClipData.newPlainText("", t.subSequence(a, b))
+                val extras = android.os.PersistableBundle()
+                // ClipDescription.EXTRA_IS_SENSITIVE (Android 13+) – เครื่องรุ่นเก่าใช้คีย์เดียวกัน (คีย์บอร์ดบางตัวรองรับ)
+                extras.putBoolean("android.content.extra.IS_SENSITIVE", true)
+                clip.description.extras = extras
+                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                    ?.setPrimaryClip(clip)
+                if (id == android.R.id.cut && keyListener != null) t.delete(a, b)
+                else setSelection(b)
+                return true
+            }
+        }
+        return super.onTextContextMenuItem(id)
+    }
+}
+
+/**
  * ช่องพิมพ์แบบ "คีย์บอร์ดไม่จำ" (IME_FLAG_NO_PERSONALIZED_LEARNING = โหมดไม่ระบุตัวตนของ Gboard ฯลฯ)
  * – ชื่อไฟล์/รหัสผ่าน/ข้อความในตู้ ไม่ไปค้างในพจนานุกรม/คำแนะนำของคีย์บอร์ด
  */
@@ -53,7 +87,7 @@ fun IncognitoField(
             AndroidView(
                 modifier = Modifier.weight(1f),
                 factory = { ctx ->
-                    EditText(ctx).apply {
+                    SecureEditText(ctx).apply {
                         setTextColor(Palette.FgInt)
                         setHintTextColor(Palette.MutedInt)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -117,7 +151,7 @@ fun TextEditorView(
     AndroidView(
         modifier = modifier.fillMaxWidth(),
         factory = { ctx ->
-            EditText(ctx).apply {
+            SecureEditText(ctx).apply {
                 setTextColor(Palette.FgInt)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 gravity = Gravity.TOP or Gravity.START
