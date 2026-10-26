@@ -125,6 +125,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         private set
 
     var gate by mutableStateOf(Gate.PERMISSION)
+    /** หน้าพราง (แอปโน้ต) อยู่หน้าสุดเสมอจนกว่าจะกดปุ่ม + ค้าง 3 วิ; ล็อค/ออกจากแอป = กลับมาหน้าพราง */
+    var decoy by mutableStateOf(true)
     var busy by mutableStateOf<String?>(null)
     var progress by mutableFloatStateOf(-1f)
     var blind by mutableStateOf(false)
@@ -203,6 +205,13 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun lockout() = Lockout(vault, app.filesDir)
 
+    /** กดปุ่มเพิ่มโน้ตค้าง 3 วิ → เข้าหน้าตู้ (ขอสิทธิ์/สร้างตู้/ใส่รหัส) */
+    fun revealVault() {
+        if (gate != Gate.MAIN) { gate = initialGate(); refreshWait() }
+        decoy = false
+    }
+    fun hideVault() { if (gate != Gate.MAIN && busy == null) { ask?.let { return }; decoy = true } }
+
     /** เรียกตอนกลับเข้าแอป: ตรวจสิทธิ์เข้าถึงไฟล์ */
     fun recheckAccess() {
         val ok = Storage.hasAccess(app)
@@ -270,7 +279,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     /** ขอให้ล็อค – ถ้ามีงานค้าง (เช่นกำลังเข้ารหัส) ปิดทับจอทันที แล้วล็อคเมื่องานเสร็จ */
     fun requestLock(reason: String?) {
-        if (!vault.isUnlocked && gate != Gate.MAIN) return
+        if (!vault.isUnlocked && gate != Gate.MAIN) { decoy = true; return }
         if (busy != null) {
             pendingLock = true; pendingReason = reason; blind = true
             return
@@ -300,6 +309,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         // ทับพิกเซลของภาพย่อ/รูปที่ถอดรหัสไว้ (หลังหน้าแกลเลอรี/หน้าดูรูปหายจากจอแล้ว)
         Handler(Looper.getMainLooper()).postDelayed({ old.forEach { Media.wipeBitmap(it) } }, 800)
         gate = if (!Storage.hasAccess(app)) Gate.PERMISSION else if (vault.exists()) Gate.UNLOCK else Gate.SETUP
+        decoy = true
         error = null; notice = null                 // ข้อความค้างอาจมีชื่อไฟล์ – ไม่ให้โผล่บนหน้าล็อค
         blind = false; pendingLock = false
         unlockMsg = reason

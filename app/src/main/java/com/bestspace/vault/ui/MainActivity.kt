@@ -53,9 +53,11 @@ class MainActivity : ComponentActivity(), Bridge {
 
     fun requestAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
+            model.suppressLock = true              // ไปหน้าตั้งค่าระบบแล้วกลับมา ไม่ต้องเด้งกลับหน้าโน้ต
             for (i in Storage.accessIntents(this)) {
                 try { startActivity(i); return } catch (_: Exception) {}
             }
+            model.suppressLock = false
         } else {
             legacyPerm.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
         }

@@ -4,6 +4,7 @@ package com.bestspace.vault.ui
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -90,9 +91,12 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
         }
     }
 
+    // ปุ่มย้อนกลับในหน้ารหัสผ่าน/สร้างตู้/ขอสิทธิ์ = กลับไปหน้าโน้ต
+    BackHandler(enabled = !model.decoy && model.gate != Gate.MAIN) { model.hideVault() }
     Box(Modifier.fillMaxSize().background(if (model.viewer != null) Palette.ViewBg else Palette.Bg)) {
         Box(if (model.fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().safeDrawingPadding()) {
-            when (model.gate) {
+            if (model.decoy && model.gate != Gate.MAIN) DecoyScreen(model::revealVault)
+            else when (model.gate) {
                 Gate.PERMISSION -> PermissionScreen(requestAccess)
                 Gate.SETUP -> SetupScreen(model)
                 Gate.UNLOCK -> UnlockScreen(model)
