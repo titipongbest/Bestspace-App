@@ -164,6 +164,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private var flowScope = CoroutineScope(flowJob + Dispatchers.Main.immediate)
     private var lockGen = 0
     private val thumbGate = Semaphore(3)
+    private val liveBitmaps = java.util.Collections.synchronizedList(ArrayList<java.lang.ref.WeakReference<Bitmap>>())
+
+    /** รูปเต็มที่ถอดไว้ในหน้าดูรูป – ทับพิกเซลทิ้งตอนล็อค */
+    fun track(b: Bitmap) { liveBitmaps.add(java.lang.ref.WeakReference(b)) }
     private val thumbs = object : LinkedHashMap<String, Thumb>(256, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Thumb>?) = size > 500
     }
@@ -290,9 +294,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         viewer = null; fullscreen = false
         selected.clear(); folder = null; query = ""; searchOpen = false
         listing = Listing()
-        val old: List<Bitmap>
-        synchronized(thumbs) { old = thumbs.values.map { it.bitmap }; thumbs.clear() }
-        // ทับพิกเซลของภาพย่อที่ถอดรหัสไว้ (หลังหน้าแกลเลอรีหายจากจอแล้ว)
+        val old = ArrayList<Bitmap>()
+        synchronized(thumbs) { old.addAll(thumbs.values.map { it.bitmap }); thumbs.clear() }
+        synchronized(liveBitmaps) { liveBitmaps.mapNotNullTo(old) { it.get() }; liveBitmaps.clear() }
+        // ทับพิกเซลของภาพย่อ/รูปที่ถอดรหัสไว้ (หลังหน้าแกลเลอรี/หน้าดูรูปหายจากจอแล้ว)
         Handler(Looper.getMainLooper()).postDelayed({ old.forEach { b -> try { if (!b.isRecycled) { b.eraseColor(0); b.recycle() } } catch (_: Exception) {} } }, 800)
         gate = if (!Storage.hasAccess(app)) Gate.PERMISSION else if (vault.exists()) Gate.UNLOCK else Gate.SETUP
         blind = false; pendingLock = false

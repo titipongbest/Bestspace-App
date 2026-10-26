@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -123,7 +125,9 @@ fun ViewerScreen(model: VaultModel, v: ViewerState) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Palette.ViewBg)) {
+    Box(Modifier.fillMaxSize().background(Palette.ViewBg)
+        // กันการแตะทะลุไปโดนแกลเลอรีที่อยู่ข้างใต้
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}) {
         HorizontalPager(
             state = pager,
             key = { v.keys.getOrElse(it) { v.ids[it] } },
@@ -245,6 +249,7 @@ private fun ImagePage(model: VaultModel, fid: String, onTap: () -> Unit, onZoom:
     val screenMax = with(LocalDensity.current) { maxOf(cfg.screenWidthDp, cfg.screenHeightDp).dp.roundToPx() }.coerceAtLeast(1080)
     LaunchedEffect(fid) {
         val b = withContext(Dispatchers.IO) { try { Media.decodeImage(model.vault, fid, screenMax) } catch (e: Throwable) { null } }
+        b?.let { model.track(it) }
         bmp = b; failed = b == null
     }
     // ซูมลึกแล้วรูปถูกถอดแบบย่อไว้ → ถอดละเอียดขึ้น (ในหน่วยความจำเท่านั้น)
@@ -259,7 +264,7 @@ private fun ImagePage(model: VaultModel, fid: String, onTap: () -> Unit, onZoom:
             val b = withContext(Dispatchers.IO) {
                 try { Media.decodeImage(model.vault, fid, minOf(4096, realMax)) } catch (e: Throwable) { null }
             }
-            if (b != null) bmp = b
+            if (b != null) { model.track(b); bmp = b }
         }
     }
     Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom), contentAlignment = Alignment.Center) {
