@@ -7,4 +7,5 @@
     </style>
     <color name="bs_bg">#FF14161C</color>
     <color name="bs_accent">#FF5B8CFF</color>
+    <color name="bs_icon_bg">#FFFFF4D6</color>
 </resources>

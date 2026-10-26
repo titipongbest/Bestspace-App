@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ไอคอนแบบสีเดียว (Android 13+ themed icons) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M38,28 L73,28 Q76,28 76,31 L76,77 Q76,80 73,80 L38,80 Q35,80 35,77 L35,31 Q35,28 38,28 Z M50,37.8 L70,37.8 L70,40.2 L50,40.2 Z M50,45.8 L70,45.8 L70,48.2 L50,48.2 Z M50,53.8 L70,53.8 L70,56.2 L50,56.2 Z M50,61.8 L70,61.8 L70,64.2 L50,64.2 Z M50,69.8 L63,69.8 L63,72.2 L50,72.2 Z M45,28 L46.4,28 L46.4,80 L45,80 Z" />
+</vector>
