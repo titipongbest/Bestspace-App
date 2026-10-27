@@ -8,6 +8,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -287,6 +290,9 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
         return
     }
+    // วิดีโอ: แสดงภาพปกเต็มจอก่อน – ยังไม่สร้างตัวเล่น/ไม่ถอดรหัสวิดีโอจนกว่าจะกดปุ่มเล่น
+    var started by remember(e.id) { mutableStateOf(e.kind != "video") }
+    if (!started) { VideoPoster(model, e, onPlay = { started = true }, onTap = onTap); return }
     val ctx = LocalContext.current
     val view = LocalView.current
     val player = remember(e.id) { PlayerFactory.create(ctx, e.id) { model.vault.openReader(e.id) } }
@@ -399,6 +405,23 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     }
                 }
             }
+        }
+    }
+}
+
+/** ภาพปกวิดีโอ (ภาพย่อเดียวกับในแกลเลอรี – ถอดรหัสในหน่วยความจำ) + ปุ่มเล่นตรงกลาง */
+@Composable
+private fun VideoPoster(model: VaultModel, e: Item, onPlay: () -> Unit, onTap: () -> Unit) {
+    val thumb by produceState(initialValue = model.thumbCached(e.id), e.id, model.thumbEpoch) {
+        value = model.thumb(e.id)
+    }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
+        val t = thumb
+        if (t != null) Image(t.image, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        else Icon(iconFor(e), null, tint = Palette.Muted, modifier = Modifier.size(64.dp).offset(y = 72.dp))
+        Box(Modifier.size(88.dp).clip(CircleShape).background(Color(0x99000000)).clickable { onPlay() },
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.PlayArrow, "เล่น", tint = Color.White, modifier = Modifier.size(56.dp))
         }
     }
 }
