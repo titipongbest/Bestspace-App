@@ -6,7 +6,9 @@ plugins {
 
 // กุญแจเซ็นแอป: CI อ่านจาก GitHub Secrets (ไม่มี = ใช้ debug key สำหรับทดสอบ)
 val ksFile = file("release.jks")
-val hasReleaseKey = ksFile.exists() && System.getenv("KEYSTORE_PASSWORD") != null
+// secret ที่ไม่ได้ตั้งจะถูกส่งมาเป็นข้อความว่าง ("") ไม่ใช่ null → ถือว่าไม่ได้ตั้ง
+fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+val hasReleaseKey = ksFile.exists() && env("KEYSTORE_PASSWORD") != null
 
 android {
     namespace = "com.bestspace.vault"
@@ -24,9 +26,9 @@ android {
         if (hasReleaseKey) {
             create("release") {
                 storeFile = ksFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS") ?: "bestspace"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD")
+                storePassword = env("KEYSTORE_PASSWORD")
+                keyAlias = env("KEY_ALIAS") ?: "bestspace"
+                keyPassword = env("KEY_PASSWORD") ?: env("KEYSTORE_PASSWORD")
             }
         }
     }
