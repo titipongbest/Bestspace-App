@@ -26,6 +26,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.exoplayer.ExoPlayer
 import com.bestspace.vault.core.ConflictReport
 import com.bestspace.vault.core.Crypto
+import com.bestspace.vault.core.GenStore
 import com.bestspace.vault.core.Journal
 import com.bestspace.vault.core.KeyfileMissing
 import com.bestspace.vault.core.Keyfiles
@@ -139,6 +140,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("bs", Context.MODE_PRIVATE)
     /** งานที่กำลังเขียนไฟล์ – ถูกขัดจังหวะ (แอปถูกปิด/แบตหมด) ครั้งหน้าเก็บกวาดให้ */
     val journal = Journal(File(app.filesDir, "jobs.json"))
+    /** เลขรุ่นดัชนีที่เครื่องนี้เคยเห็น – ตรวจว่าตู้ถูกย้อนกลับเป็นเวอร์ชันเก่า (เช่น จากคลาวด์) */
+    private val gens = GenStore(File(app.filesDir, "seen.json"))
     private var cleanedOnStart = 0
     val deviceId: String = loadDeviceId()
     var vaultDir by mutableStateOf(File(prefs.getString("vault", null) ?: Storage.defaultVault().path))
@@ -241,7 +244,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun newVault(dir: File) = Vault(dir, Storage.keyDir()).also {
-        it.device = deviceId; it.journal = journal; it.keyLocator = ::locateKey
+        it.device = deviceId; it.journal = journal; it.keyLocator = ::locateKey; it.genStore = gens
     }
 
     // ตำแหน่งไฟล์กุญแจที่ผู้ใช้เลือก (ลายนิ้วมือ → URI) – เก็บแค่ตำแหน่ง ไม่ใช่ตัวกุญแจ
@@ -547,6 +550,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         vault.sessionTouch(true)
         enterMain()
         reportConflicts(report)
+        if (vault.rollback != null) show(AskInfo("ตู้อาจถูกย้อนเวอร์ชัน",
+            "ตู้นี้เก่ากว่าที่เครื่องนี้เคยเปิดครั้งล่าสุด – อาจถูกย้อนกลับเป็นเวอร์ชันเก่า (จากคลาวด์ / ซิงก์ทับ / กู้จากไฟล์สำรอง)\n\n" +
+                "ไฟล์ที่ลบไปแล้วอาจกลับมา หรือไฟล์ที่เพิ่มล่าสุดอาจหายไป\n\n" +
+                "ถ้าเพิ่งกู้จากไฟล์สำรองเอง ไม่ต้องกังวล • ถ้าไม่ใช่ ตรวจรายการไฟล์ และดูประวัติเวอร์ชันในคลาวด์"))
         val cleaned = cleanedOnStart.also { cleanedOnStart = 0 }
         if (recovered > 0 || cleaned > 0) notice = listOfNotNull(
             if (recovered > 0) "เก็บกวาดไฟล์ที่นำเข้าค้างจากครั้งก่อน $recovered ไฟล์ (ต้นฉบับยังอยู่ – นำเข้าใหม่ได้)" else null,

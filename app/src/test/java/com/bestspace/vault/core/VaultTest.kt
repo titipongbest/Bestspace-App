@@ -67,6 +67,26 @@ class VaultTest {
         try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
     }
 
+    @Test fun detectsIndexRollback() {
+        val dir = tmp()
+        val store = GenStore(File(dir, "cfg/seen.json"))
+        fun open() = Vault(File(dir, ".bestspace"), null).also { it.genStore = store }
+        var v = open(); v.create("pass-1234", useKeyfile = false)
+        val a = v.addFile(ByteArrayInputStream("A".toByteArray()), "a.txt", "text/plain", null)
+        val idx = File(dir, ".bestspace/index.enc"); val old = idx.readBytes()      // คลาวด์เก็บฉบับเก่าไว้
+        v.addFile(ByteArrayInputStream("B".toByteArray()), "b.txt", "text/plain", null)
+        v.deleteMany(listOf(a), emptyList()); v.lock()
+        v = open(); v.unlock("pass-1234"); assertEquals(null, v.rollback); v.lock()
+        idx.writeBytes(old)                                                       // ย้อนเวอร์ชัน
+        v = open(); v.unlock("pass-1234"); val rb = v.rollback!!; assertTrue(rb.first < rb.second); v.lock()
+        v = open(); v.unlock("pass-1234"); assertEquals(null, v.rollback)            // เตือนครั้งเดียว
+        v.addFile(ByteArrayInputStream("C".toByteArray()), "c.txt", "text/plain", null); v.lock()
+        v = open(); v.unlock("pass-1234"); assertEquals(null, v.rollback); v.lock()
+        val (m, _) = Vault.mergeIndex(linkedMapOf("gen" to 3L, "vid" to "b"), linkedMapOf("gen" to 9L, "vid" to "a"))
+        assertEquals(9L, m["gen"]); assertEquals("a", m["vid"])
+        val w = Vault(File(dir, ".bestspace"), null); w.unlock("pass-1234"); assertEquals(null, w.rollback)   // ไม่ตั้ง store = ไม่ตรวจ
+    }
+
     @Test fun deleteLeavesTombstone() {
         val dir = tmp()
         val v = Vault(File(dir, ".bestspace"), null)

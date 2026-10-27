@@ -134,6 +134,7 @@ class Vault(val root: File, val keyDir: File?) {
             else tomb
             val out = LinkedHashMap(mine)
             out["files"] = files; out["folders"] = dirs; out["tombstones"] = tombOut
+            GenStore.merge(out, other)
             return out to gained
         }
 
@@ -337,6 +338,10 @@ class Vault(val root: File, val keyDir: File?) {
     var device: String? = null
     /** บันทึกงานที่ค้าง (แอปตั้งให้) – ถูกขัดจังหวะกลางการนำเข้า ครั้งหน้าเก็บกวาดให้ */
     var journal: Journal? = null
+    /** ตรวจตู้ถูกย้อนเวอร์ชัน (แอปตั้งให้) • rollback = (รุ่นบนดิสก์, รุ่นที่เคยเห็น) หลังปลดล็อค */
+    var genStore: GenStore? = null
+    @Volatile var rollback: Pair<Long, Long>? = null
+        private set
 
     val isUnlocked get() = master != null
     fun exists() = metaFile.exists()
@@ -589,6 +594,7 @@ class Vault(val root: File, val keyDir: File?) {
         }
         if (index!!["folders"] == null) index!!["folders"] = linkedMapOf<String, Any?>()
         if (index!!["files"] == null) index!!["files"] = linkedMapOf<String, Any?>()
+        noteGen(true)
         migrateKeys()
     }
 
@@ -607,9 +613,30 @@ class Vault(val root: File, val keyDir: File?) {
     @Synchronized fun saveIndex() {
         val m = need()
         syncFromDisk()                                // อย่าเขียนทับของที่เครื่องอื่นเพิ่งบันทึก – รวมก่อน
-        val data = sealIndex(index!!, m)
+        val idx = index!!
+        if (idx["vid"] !is String) idx["vid"] = Crypto.hex(Crypto.random(16))
+        idx["gen"] = GenStore.genOf(idx) + 1
+        val data = sealIndex(idx, m)
         atomicWrite(indexFile, data)
         diskSig = sig(data)
+        noteGen(false)
+    }
+
+    /**
+     * จำเลขรุ่นดัชนี • check=true (ตอนเปิด): รุ่นบนดิสก์เก่ากว่าที่เคยเห็น = ถูกย้อนเวอร์ชัน → ตั้ง rollback
+     * ไม่ขัดขวางการเปิดตู้ และไม่ให้ความผิดพลาดของไฟล์บันทึกทำให้ตู้ใช้งานไม่ได้
+     */
+    private fun noteGen(check: Boolean) {
+        if (check) rollback = null
+        val store = genStore ?: return
+        val idx = index ?: return
+        val vid = idx["vid"] as? String ?: return
+        val got = GenStore.genOf(idx)
+        try {
+            val seen = store.get(vid)
+            if (check && seen != null && got < seen) rollback = got to seen
+            store.put(vid, got)                       // เตือนครั้งเดียว แล้วยอมรับรุ่นนี้
+        } catch (_: Exception) {}
     }
 
     // ------------------------------------------------------------------ ไฟล์ขัดแย้งจากโปรแกรมซิงค์คลาวด์
