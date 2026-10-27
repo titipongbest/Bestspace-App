@@ -351,7 +351,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
 
     Box(Modifier.fillMaxSize()) {
         if (isVideo) {
-            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom, onDoubleTap = playPause), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom, onDoubleTap = { if (!ended) playPause() }), contentAlignment = Alignment.Center) {
                 val ar = if (vw > 0 && vh > 0) (vw * par / vh).coerceIn(0.1f, 10f) else 16f / 9f
                 AndroidView(
                     factory = { c -> TextureView(c).also { tv -> player.setVideoTextureView(tv) } },
@@ -364,6 +364,13 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 Icon(iconFor(e), null, tint = Palette.Accent, modifier = Modifier.size(96.dp))
                 Spacer(Modifier.height(12.dp))
                 Text(e.name, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
+            }
+        }
+        // วิดีโอจบ → ค้างไว้ที่เฟรมสุดท้าย ไม่เล่นซ้ำเอง ให้ผู้ใช้กดปุ่มวนซ้ำเอง
+        if (isVideo && ended && err == null) {
+            Box(Modifier.align(Alignment.Center).size(88.dp).clip(CircleShape).background(Color(0x99000000))
+                .clickable { player.seekTo(0); player.play() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Replay, "เล่นซ้ำ", tint = Color.White, modifier = Modifier.size(52.dp))
             }
         }
         err?.let {
