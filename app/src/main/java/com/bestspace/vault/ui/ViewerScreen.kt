@@ -206,12 +206,15 @@ private fun clampOffset(o: Offset, size: IntSize, s: Float): Offset {
 }
 
 /** แตะ = ซ่อน/แสดงแถบควบคุม • แตะสองครั้ง = ซูม 2.5 เท่าตรงจุดที่แตะ / กลับพอดีจอ • สองนิ้ว = ซูม • ลาก (ตอนซูม) = เลื่อน */
-fun Modifier.zoomGestures(z: ZoomState, onTap: () -> Unit, onZoom: (Boolean) -> Unit): Modifier = this
+/** onDoubleTap: ถ้าระบุ แตะสองครั้งจะเรียกอันนี้แทนการซูม (วิดีโอ = เล่น/หยุด) – ยังซูมด้วยสองนิ้วได้ */
+fun Modifier.zoomGestures(z: ZoomState, onTap: () -> Unit, onZoom: (Boolean) -> Unit,
+                          onDoubleTap: (() -> Unit)? = null): Modifier = this
     .pointerInput(z) {
         detectTapGestures(
             onTap = { onTap() },
             onDoubleTap = { p ->
-                if (z.scale > 1f) { z.scale = 1f; z.offset = Offset.Zero; onZoom(false) }
+                if (onDoubleTap != null) onDoubleTap()
+                else if (z.scale > 1f) { z.scale = 1f; z.offset = Offset.Zero; onZoom(false) }
                 else {
                     val s = 2.5f
                     z.scale = s
@@ -338,10 +341,17 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
     }
     LaunchedEffect(playing) { view.keepScreenOn = playing }
+    val playPause: () -> Unit = {
+        when {
+            ended -> { player.seekTo(0); player.play() }
+            playing -> player.pause()
+            else -> player.play()
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (isVideo) {
-            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom, onDoubleTap = playPause), contentAlignment = Alignment.Center) {
                 val ar = if (vw > 0 && vh > 0) (vw * par / vh).coerceIn(0.1f, 10f) else 16f / 9f
                 AndroidView(
                     factory = { c -> TextureView(c).also { tv -> player.setVideoTextureView(tv) } },
@@ -375,13 +385,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     Text("${Media.fmtDuration(shown / 1000.0)} / ${Media.fmtDuration(dur / 1000.0)}", color = Color.White, fontSize = 12.sp)
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = { player.seekTo((pos - 10_000).coerceAtLeast(0)) }) { Icon(Icons.Filled.Replay10, "ย้อน 10 วิ", tint = Color.White) }
-                    IconButton(onClick = {
-                        when {
-                            ended -> { player.seekTo(0); player.play() }
-                            playing -> player.pause()
-                            else -> player.play()
-                        }
-                    }) {
+                    IconButton(onClick = playPause) {
                         Icon(if (ended) Icons.Filled.Replay else if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             "เล่น/หยุด", tint = Color.White, modifier = Modifier.size(32.dp))
                     }
