@@ -1555,8 +1555,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     fun setCover(fid: String, posSec: Double) = flow {
         val r = task("กำลังบันทึกภาพปก…") {
             val fr = Media.videoFrame(vault, fid, posSec) ?: throw VaultException("ดึงเฟรมจากวิดีโอนี้ไม่ได้")
-            Media.saveThumb(vault, fid, fr.first, fr.second)
+            val at = Math.round(posSec * 100) / 100.0
+            Media.saveThumb(vault, fid, fr.first, fr.second, at)
             Media.wipeBitmap(fr.first)
+            synchronized(vault) { vault.setCoverAt(fid, at) }     // ให้เครื่องอื่นสร้างภาพปกเดียวกันได้
             true
         }
         if (r) { dropThumb(fid); thumbEpoch++; refresh(); notice = "✓ ตั้งภาพปกเป็นเฟรมที่ ${Media.fmtDuration(posSec)} แล้ว" }

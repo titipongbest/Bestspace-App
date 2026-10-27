@@ -814,6 +814,14 @@ class Vault(val root: File, val keyDir: File?) {
         saveIndex()
     }
 
+    /** เวลาของเฟรมที่ผู้ใช้เลือกเป็นภาพปกวิดีโอ – เก็บในดัชนีที่เข้ารหัส เพื่อให้ทุกเครื่องสร้างภาพปกเดียวกันได้
+     *  แม้ไฟล์ภาพย่อ (.bst) จะไม่ได้ถูกคัดลอก/ซิงก์ไปด้วย หรือถูกสร้างใหม่อัตโนมัติ */
+    @Synchronized fun setCoverAt(fid: String, at: Double) {
+        val e = files()[fid] as? MutableMap<String, Any?> ?: throw VaultException("ไม่พบไฟล์")
+        e["cover_at"] = Math.round(at * 100) / 100.0
+        saveIndex()
+    }
+
     /** ปักหมุดโฟลเดอร์ไว้บนสุด (เก็บในดัชนีที่เข้ารหัส เหมือนภาพปก) */
     @Synchronized fun setFoldersPinned(dids: Collection<String>, pinned: Boolean) {
         val dirs = folders()
