@@ -856,7 +856,7 @@ class Vault(val root: File, val keyDir: File?) {
                 val fid = e["fid"]?.toString() ?: ""
                 val known = synchronized(this) { files().containsKey(fid) }
                 if (Regex("[0-9a-f]{32}").matches(fid) && !known) {
-                    for (f in listOf(blob(fid), thumbFile(fid), File(filesDir, "$fid.tmp")))
+                    for (f in listOf(blob(fid), thumbFile(fid), File(filesDir, "$fid.tmp"), File(filesDir, "$fid.in.tmp")))
                         if (f.exists()) { secureDelete(f); n++ }
                 }
                 j.remove(tok)
@@ -905,20 +905,54 @@ class Vault(val root: File, val keyDir: File?) {
             val f = entry["folder"] as? String
             entry["folder"] = if (f != null && folders().containsKey(f)) f else null
             files()[fid] = entry
-            saveIndex()
+            try { saveIndex() } catch (e: Exception) { files().remove(fid); throw e }
         }
     }
 
-    /** เข้ารหัสจาก InputStream (ไม่รู้ขนาดล่วงหน้าก็ได้) → id ของไฟล์ใหม่ */
-    fun addFile(input: InputStream, name: String, mime: String?, folder: String?, total: Long = 0,
-                progress: Progress = null): String {
+    /** ไฟล์ที่เข้ารหัสลงตู้แล้วแต่ยังไม่ลงดัชนี – นำเข้าจำนวนมากลงดัชนีทีละชุด (บันทึกดัชนีครั้งเดียวต่อชุด
+     *  แทนทุกไฟล์: ดัชนีใหญ่ขึ้นเรื่อยๆ การบันทึกทุกไฟล์ทำให้นำเข้าหลายพันไฟล์ช้าแบบกำลังสอง) */
+    class Pending(val fid: String, val entry: MutableMap<String, Any?>, internal val tok: String?)
+
+    /** เข้ารหัสเป็นไฟล์ใหม่ (ยังไม่ลงดัชนี) – ถูกขัดจังหวะก่อน commitPending ครั้งหน้าเก็บกวาดให้ (journal) */
+    fun encryptPending(input: InputStream, name: String, mime: String?, folder: String?, total: Long = 0,
+                       progress: Progress = null): Pending {
         val fidB = newId()
         val tok = jrAdd(Crypto.hex(fidB))     // บันทึกก่อนเริ่มเขียน → ถ้าดับกลางทาง ครั้งหน้าเก็บกวาดให้
         try {
             val (fid, entry) = encryptNew(input, cleanName(name), folder, total, progress, mime, fidB)
-            try { commitNew(fid, entry) } catch (e: Exception) { secureDelete(blob(fid)); throw e }
-            return fid                         // ลงดัชนีบนดิสก์แล้ว (sync) → ผู้เรียกลบต้นฉบับได้
-        } finally { jrDone(tok) }
+            return Pending(fid, entry, tok)
+        } catch (e: Exception) { jrDone(tok); throw e }
+    }
+
+    /** ลงดัชนีทั้งชุด บันทึกครั้งเดียว (sync) → ผู้เรียกลบต้นฉบับได้
+     *  ล้มเหลว = ไม่มีไฟล์ไหนของชุดนี้ลงดัชนี และไฟล์ที่เข้ารหัสไว้ถูกลบทิ้ง (ต้นฉบับยังอยู่ครบ) */
+    fun commitPending(batch: List<Pending>) {
+        if (batch.isEmpty()) return
+        try {
+            synchronized(this) {
+                val dirs = folders(); val fs = files()
+                for (p in batch) {
+                    val f = p.entry["folder"] as? String
+                    p.entry["folder"] = if (f != null && dirs.containsKey(f)) f else null
+                    fs[p.fid] = p.entry
+                }
+                try { saveIndex() } catch (e: Exception) { for (p in batch) fs.remove(p.fid); throw e }
+            }
+        } catch (e: Exception) {
+            for (p in batch) secureDelete(blob(p.fid))
+            throw e
+        } finally { for (p in batch) jrDone(p.tok) }
+    }
+
+    /** ทิ้งไฟล์ที่เข้ารหัสไว้แต่ยังไม่ลงดัชนี (เช่น ยกเลิกงาน) */
+    fun discardPending(p: Pending) { secureDelete(blob(p.fid)); jrDone(p.tok) }
+
+    /** เข้ารหัสจาก InputStream (ไม่รู้ขนาดล่วงหน้าก็ได้) → id ของไฟล์ใหม่ */
+    fun addFile(input: InputStream, name: String, mime: String?, folder: String?, total: Long = 0,
+                progress: Progress = null): String {
+        val p = encryptPending(input, name, mime, folder, total, progress)
+        commitPending(listOf(p))
+        return p.fid                           // ลงดัชนีบนดิสก์แล้ว (sync) → ผู้เรียกลบต้นฉบับได้
     }
 
     /** เข้ารหัสข้อมูลจากหน่วยความจำเป็นไฟล์ใหม่ (ไม่มีไฟล์ธรรมดาลงดิสก์) */
@@ -928,7 +962,7 @@ class Vault(val root: File, val keyDir: File?) {
         try {
             val (fid, entry) = encryptNew(data.inputStream(), cleanName(name), folder, data.size.toLong(), null, null, fidB)
             if (entry["mime"] == "application/octet-stream" && name.lowercase().endsWith(".txt")) entry["mime"] = "text/plain"
-            commitNew(fid, entry)
+            try { commitNew(fid, entry) } catch (e: Exception) { secureDelete(blob(fid)); throw e }
             return fid
         } finally { jrDone(tok) }
     }
@@ -1057,7 +1091,9 @@ class Vault(val root: File, val keyDir: File?) {
         } finally { Crypto.wipe(fkey) }
     }
 
-    /** นำเข้า .bsx จาก stream → id ใหม่ในตู้ (ตรวจความสมบูรณ์ทั้งไฟล์ก่อนรับเข้า) */
+    /** นำเข้า .bsx จาก stream → id ใหม่ในตู้ (ตรวจความสมบูรณ์ทั้งไฟล์ก่อนรับเข้า)
+     *  เข้ารหัสใหม่ด้วยคีย์ + รหัสไฟล์ใหม่ของตู้นี้: ผู้ส่งไม่มีคีย์ของไฟล์ในตู้ และไม่ชนกับรหัสไฟล์ที่เคยลบไปแล้ว
+     *  (เดิมใช้รหัสไฟล์ของผู้ส่ง → นำเข้าไฟล์เดิมซ้ำหลังลบ แล้วไฟล์หายเองตอนรวมดัชนีกับเครื่องอื่น เพราะติด tombstone) */
     fun importShare(input: InputStream, displayName: String, password: String, folder: String?): String {
         need()
         val magic = readFully(input, 4)
@@ -1069,47 +1105,49 @@ class Vault(val root: File, val keyDir: File?) {
         val hraw = readFully(input, hl)
         if (hraw.size != hl) throw CorruptData("header เสียหาย")
         val h = try { Json.obj(String(hraw, Charsets.UTF_8)) } catch (e: Exception) { throw CorruptData("header เสียหาย") }
-        val fidB = try { Crypto.unhex(h["id"].toString()) } catch (e: Exception) { throw CorruptData("header เสียหาย") }
-        if (fidB.size != 16) throw CorruptData("header เสียหาย")
-        val fid = Crypto.hex(fidB)                      // ใช้รูปแบบมาตรฐานเท่านั้น
-        if (synchronized(this) { files().containsKey(fid) }) throw VaultException("$displayName มีอยู่ในตู้แล้ว")
+        val srcB = try { Crypto.unhex(h["id"].toString()) } catch (e: Exception) { throw CorruptData("header เสียหาย") }
+        if (srcB.size != 16) throw CorruptData("header เสียหาย")
+        val src = Crypto.hex(srcB)                      // ใช้รูปแบบมาตรฐานเท่านั้น
+        if (hasShare(src)) throw VaultException("$displayName มีอยู่ในตู้แล้ว")
         val kdf = h["kdf"].asMap()
         val kek = deriveKey(password, Crypto.unb64(kdf["salt"].asStr() ?: ""), kdf)
         val fkey = try {
             val k = h["key"].asMap()
             Crypto.gcmDecrypt(kek, Crypto.unb64(k["nonce"].asStr() ?: ""), Crypto.unb64(k["ct"].asStr() ?: ""),
-                SHARE_MAGIC + "key".toByteArray() + fidB)
+                SHARE_MAGIC + "key".toByteArray() + srcB)
         } catch (e: Crypto.BadTag) { throw WrongPassword("รหัสแชร์ของ $displayName ไม่ถูกต้อง") } finally { Crypto.wipe(kek) }
         try {
             val meta = try {
                 val m = h["meta"].asMap()
                 Json.obj(String(Crypto.gcmDecrypt(fkey, Crypto.unb64(m["nonce"].asStr() ?: ""), Crypto.unb64(m["ct"].asStr() ?: ""),
-                    SHARE_MAGIC + "meta".toByteArray() + fidB), Charsets.UTF_8))
+                    SHARE_MAGIC + "meta".toByteArray() + srcB), Charsets.UTF_8))
             } catch (e: Crypto.BadTag) { throw CorruptData("$displayName เสียหาย") }
             filesDir.mkdirs()
-            val tmp = File(filesDir, "$fid.tmp")
-            var real = 0L
-            val tok = jrAdd(fid)
+            val nidB = newId()
+            val nid = Crypto.hex(nidB)
+            val tok = jrAdd(nid)                        // ถูกขัดจังหวะ → ครั้งหน้าลบทั้งไฟล์คัดลอกและไฟล์ที่เข้ารหัสค้าง
+            val tmp = File(filesDir, "$nid.in.tmp")
             try {
-                try {
-                    FileOutputStream(tmp).use { o -> input.copyTo(o, CHUNK); o.fd.sync() }
-                    decryptFile(fkey, tmp, 0, fidB) { b -> real += b.size }
-                    if (!tmp.renameTo(blob(fid))) throw VaultException("บันทึกไฟล์ไม่สำเร็จ")
-                    fsyncDir(filesDir)
-                } catch (e: Exception) { tmp.delete(); throw e }
+                var real = 0L
+                FileOutputStream(tmp).use { o -> input.copyTo(o, CHUNK); o.fd.sync() }
+                decryptFile(fkey, tmp, 0, srcB) { b -> real += b.size }      // ตรวจทั้งไฟล์ + นับขนาดจริง
                 val name = cleanName(meta["name"].asStr() ?: "file")
-                val m: ByteArray
-                synchronized(this) { m = need().copyOf() }
-                val wk = try { wrapKey(m, fid, fkey) } finally { Crypto.wipe(m) }
-                try {
-                    commitNew(fid, linkedMapOf("name" to name, "size" to real, "mime" to Mime.guess(name, null),
-                        "added" to now(), "wkey" to wk, "folder" to folder,
-                        "origin" to "bsx"))         // มาจากคนอื่น
-                } catch (e: Exception) { secureDelete(blob(fid)); throw e }
-            } finally { jrDone(tok) }
-            return fid
+                val (fid, entry) = DecryptedReader(tmp, fkey, srcB, real).use { r ->
+                    encryptNew(r.asInputStream(), name, folder, real, null, null, nidB)
+                }
+                entry["origin"] = "bsx"                 // มาจากคนอื่น
+                entry["bsx"] = src                      // กันนำเข้าไฟล์เดียวกันซ้ำ
+                commitPending(listOf(Pending(fid, entry, tok)))
+                return fid
+            } catch (e: Exception) {
+                secureDelete(blob(nid)); jrDone(tok); throw e
+            } finally { tmp.delete() }
         } finally { Crypto.wipe(fkey) }
     }
+
+    /** มีไฟล์จาก .bsx รหัสนี้อยู่แล้ว (รุ่นเก่าใช้รหัสของผู้ส่งเป็นรหัสไฟล์ในตู้ตรงๆ) */
+    @Synchronized private fun hasShare(src: String): Boolean =
+        files().containsKey(src) || files().values.any { (it as? Map<*, *>)?.get("bsx") == src }
 
     // ------------------------------------------------------------------ สำรองทั้งตู้ (ยังเข้ารหัสอยู่ทั้งหมด)
     /** สำรองทั้งตู้ลงโฟลเดอร์ชั่วคราว (<ชื่อ>.part) → อ่านกลับเทียบทุกไฟล์ → ค่อยเปลี่ยนเป็นชื่อจริง

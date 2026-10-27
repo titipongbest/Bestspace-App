@@ -110,7 +110,7 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
         }
         val jv = model.jobView
-        if (model.busy != null && jv != null) JobOverlay(jv)
+        if (model.busy != null && jv != null) JobOverlay(jv, model.cancelRequested, model::cancelJob)
         else model.busy?.let { BusyOverlay(it, model.progress) }
         if (model.blind) BlindOverlay(jv)
     }
@@ -150,7 +150,7 @@ private fun BusyOverlay(label: String, progress: Float) {
 
 /** แถบความคืบหน้างานนำเข้า/ส่งออก: รวมทั้งงาน + ไฟล์ปัจจุบัน + เวลาที่เหลือ */
 @Composable
-private fun JobOverlay(j: JobView) {
+private fun JobOverlay(j: JobView, cancelling: Boolean, onCancel: () -> Unit) {
     Box(
         Modifier.fillMaxSize().background(Color(0xE6000000))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
@@ -172,6 +172,11 @@ private fun JobOverlay(j: JobView) {
             Text("⚠ อย่าปิดแอปจนกว่าจะเสร็จ – จอจะไม่ดับเองระหว่างทำงาน\n" +
                 "ถ้าถูกขัดจังหวะ (แบตหมด/แอปถูกปิด) ไฟล์ที่ทำเสร็จแล้วไม่เสียหาย และไฟล์ที่ค้างครึ่งทางจะถูกเก็บกวาดให้อัตโนมัติ",
                 color = Palette.Warn, fontSize = 12.sp)
+            Spacer(Modifier.height(18.dp))
+            // ยกเลิก: หยุดที่ไฟล์ปัจจุบัน – ไฟล์ที่เสร็จแล้วคงไว้, ไฟล์ที่ค้างครึ่งทางถูกลบทิ้ง, ต้นฉบับของไฟล์ที่ยังไม่ได้ทำไม่ถูกแตะ
+            OutlinedButton(onClick = onCancel, enabled = !cancelling, modifier = Modifier.align(Alignment.End)) {
+                Text(if (cancelling) "กำลังยกเลิก…" else "ยกเลิก")
+            }
         }
     }
 }

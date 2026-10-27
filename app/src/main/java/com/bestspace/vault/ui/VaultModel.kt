@@ -154,6 +154,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     /** ความคืบหน้าของงานนำเข้า/ส่งออก (null = ไม่มีงานแบบนี้) */
     var jobView by mutableStateOf<JobView?>(null)
     @Volatile var jobInfo: JobInfo? = null
+    /** ผู้ใช้กดยกเลิกงานนำเข้า/ส่งออก – งานหยุดที่ไฟล์ถัดไป (ไฟล์ที่ทำเสร็จแล้วคงไว้ ไฟล์ที่ค้างครึ่งทางถูกลบทิ้ง) */
+    var cancelRequested by mutableStateOf(false)
+        private set
     var blind by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
@@ -195,8 +198,23 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     /** รูปเต็มที่ถอดไว้ในหน้าดูรูป – ทับพิกเซลทิ้งตอนล็อค */
     fun track(b: Bitmap) { liveBitmaps.add(java.lang.ref.WeakReference(b)) }
-    private val thumbs = object : LinkedHashMap<String, Thumb>(256, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Thumb>?) = size > 500
+    /** ภาพย่อที่ถอดไว้ (LRU) – จำกัดตามขนาดหน่วยความจำจริง (เดิมจำกัด 500 ภาพ ≈ 270 MB → ตู้ใหญ่เลื่อนดูแล้วแอปแครช) */
+    private val thumbs = LinkedHashMap<String, Thumb>(256, 0.75f, true)
+    private var thumbBytes = 0L
+    private val thumbBudget = minOf(Runtime.getRuntime().maxMemory() / 6, 96L shl 20)
+    private fun thumbSize(t: Thumb) = try { t.bitmap.allocationByteCount.toLong() } catch (_: Exception) { 0L }
+    private fun putThumb(fid: String, t: Thumb) = synchronized(thumbs) {
+        thumbs.put(fid, t)?.let { thumbBytes -= thumbSize(it) }
+        thumbBytes += thumbSize(t)
+        val iter = thumbs.entries.iterator()
+        while (thumbBytes > thumbBudget && thumbs.size > 1 && iter.hasNext()) {
+            val e = iter.next()
+            if (e.key == fid) continue
+            thumbBytes -= thumbSize(e.value); iter.remove()      // ไม่ทับพิกเซล – อาจยังแสดงอยู่บนจอ (ทับให้ตอนล็อคไม่ได้แล้ว แต่ GC เก็บ)
+        }
+    }
+    private fun clearThumbs(): List<Bitmap> = synchronized(thumbs) {
+        val old = thumbs.values.map { it.bitmap }; thumbs.clear(); thumbBytes = 0; old
     }
 
     val openDir get() = File(app.cacheDir, "open")
@@ -262,6 +280,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             is RemoteRekey -> { val m = e.message; requestLock(null); m }
             is VaultException -> e.message
             is OutOfMemoryError -> "หน่วยความจำไม่พอ – ลองปิดแอปอื่นแล้วลองใหม่"
+            is JobCancelled -> "ยกเลิกแล้ว (ไฟล์ที่ค้างครึ่งทางถูกลบทิ้ง)"
             is java.io.IOException -> "อ่าน/เขียนไฟล์ไม่สำเร็จ: ${e.message}"
             else -> "ผิดพลาด: ${e.javaClass.simpleName} ${e.message ?: ""}"
         }
@@ -272,7 +291,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     suspend fun <T> task(label: String, showProgress: Boolean = false, keepAlive: Boolean = false,
                          block: suspend (Reporter) -> T): T {
         busy = label; progress = if (showProgress) 0f else -1f
-        jobInfo = null; jobView = null
+        jobInfo = null; jobView = null; cancelRequested = false
         var running = true
         if (keepAlive) {
             JobService.start(app)
@@ -295,7 +314,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             return withContext(Dispatchers.IO) { block(Reporter(this@VaultModel)) }
         } finally {
             running = false
-            jobInfo = null; jobView = null
+            jobInfo = null; jobView = null; cancelRequested = false
             if (keepAlive) JobService.stop(app)
             busy = null; progress = -1f
             lastTouch = System.currentTimeMillis()
@@ -333,6 +352,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     // ================================================================== ล็อค
     fun touch() { lastTouch = System.currentTimeMillis() }
 
+    fun cancelJob() { if (jobInfo != null) cancelRequested = true }
+
+    /** เรียกระหว่างอ่าน/เขียนไฟล์ใหญ่: กดยกเลิกแล้ว = หยุดกลางไฟล์ได้เลย (ไฟล์นั้นถูกเก็บกวาดตามปกติ) */
+    fun checkCancel() { if (cancelRequested) throw JobCancelled() }
+
     /** ขอให้ล็อค – ถ้ามีงานค้าง (เช่นกำลังเข้ารหัส) ปิดทับจอทันที แล้วล็อคเมื่องานเสร็จ */
     fun requestLock(reason: String?) {
         if (!vault.isUnlocked && gate != Gate.MAIN) { decoy = true; return }
@@ -360,7 +384,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         selected.clear(); folder = null; query = ""; searchOpen = false
         listing = Listing()
         val old = ArrayList<Bitmap>()
-        synchronized(thumbs) { old.addAll(thumbs.values.map { it.bitmap }); thumbs.clear() }
+        old.addAll(clearThumbs())
         synchronized(liveBitmaps) { liveBitmaps.mapNotNullTo(old) { it.get() }; liveBitmaps.clear() }
         // ทับพิกเซลของภาพย่อ/รูปที่ถอดรหัสไว้ (หลังหน้าแกลเลอรี/หน้าดูรูปหายจากจอแล้ว)
         Handler(Looper.getMainLooper()).postDelayed({ old.forEach { Media.wipeBitmap(it) } }, 800)
@@ -788,14 +812,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 val r = try { Media.thumb(vault, fid) } catch (e: Throwable) { null } ?: return@withContext null
                 if (gen != lockGen) { Media.wipeBitmap(r.first); return@withContext null }
                 val t = Thumb(r.first.asImageBitmap(), r.first, r.second)
-                synchronized(thumbs) { thumbs[fid] = t }
+                putThumb(fid, t)
                 t
             }
         }
     }
 
     fun thumbCached(fid: String): Thumb? = synchronized(thumbs) { thumbs[fid] }
-    private fun dropThumb(fid: String) { synchronized(thumbs) { thumbs.remove(fid) } }
+    private fun dropThumb(fid: String) { synchronized(thumbs) { thumbs.remove(fid)?.let { thumbBytes -= thumbSize(it) } } }
 
     fun entryOf(fid: String): Item? = synchronized(vault) {
         if (!vault.isUnlocked) return null
@@ -897,7 +921,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val errors = ArrayList<String>()
         if (skipped > 0) errors.add("⚠ ข้าม $skipped ไฟล์ที่เป็นไฟล์ของตู้เอง/ไฟล์กุญแจ (ห้ามนำเข้า)")
         var wiped = 0
-        var deletedOnly = 0
+        var added = 0
+        var cancelled = false
         task("กำลังเข้ารหัส…", true, keepAlive = true) { rep ->
             val made = HashMap<List<String>, String?>()
             fun folderFor(path: List<String>): String? {
@@ -911,43 +936,43 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             val factor = if (wipe) 2L else 1L                 // ลบต้นฉบับ = เข้ารหัส + ถอดกลับมาตรวจ
             val totalBytes = sources.sumOf { maxOf(0L, it.size) }
             val job = rep.start("กำลังเข้ารหัสเข้าตู้", sources.size, totalBytes * factor, totalBytes)
-            for ((i, s) in sources.withIndex()) {
-                val sz = maxOf(0L, s.size)
-                job.file(i + 1, s.name, sz * factor, "เข้ารหัส")
-                val srcHash = java.security.MessageDigest.getInstance("SHA-256")
-                var fid = ""
-                try {
-                    val fd = folderFor(s.folderPath)
-                    fid = s.open(app).use { input ->
-                        val counted = CountingInput(input) { n -> job.advance(n) }
-                        vault.addFile(java.security.DigestInputStream(counted, srcHash), s.name, s.mime, fd, s.size) { pct ->
-                            rep.label("เข้ารหัส ${i + 1}/${sources.size}  ${s.name}  $pct")
-                        }
-                    }
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    errors.add("${s.name}: เข้ารหัสไม่สำเร็จ – ${e.message ?: e.javaClass.simpleName}")
-                    continue
+
+            // ไฟล์ที่เข้ารหัสแล้วรอลงดัชนี: ลงดัชนีทีละชุด (บันทึกดัชนีครั้งเดียวต่อชุด) แล้วค่อยตรวจสำเนา+ลบต้นฉบับ
+            // ถูกขัดจังหวะก่อนลงดัชนี = ไฟล์ของชุดนั้นถูกเก็บกวาดตอนปลดล็อคครั้งหน้า ต้นฉบับยังอยู่ครบ
+            class Done(val idx: Int, val s: Source, val p: Vault.Pending, val digest: ByteArray)
+            val batch = ArrayList<Done>()
+            var lastFlush = android.os.SystemClock.elapsedRealtime()
+            fun flush() {
+                if (batch.isEmpty()) return
+                val cur = ArrayList(batch); batch.clear()
+                lastFlush = android.os.SystemClock.elapsedRealtime()
+                try { vault.commitPending(cur.map { it.p }) } catch (e: Exception) {
+                    cur.forEach { errors.add("${it.s.name}: บันทึกลงตู้ไม่สำเร็จ – ${e.message ?: e.javaClass.simpleName}") }
+                    return
                 }
-                if (wipe) {
+                added += cur.size
+                if (!wipe) return
+                for (d in cur) {
+                    val s = d.s
+                    val sz = maxOf(0L, s.size)
                     // ตรวจว่าสำเนาที่เข้ารหัสถอดกลับได้ตรงกับต้นฉบับทุกไบต์ ก่อนทำลายต้นฉบับ
                     // (ถึงตรงนี้ไฟล์ลงดัชนีบนดิสก์แล้ว – ถูกขัดจังหวะหลังจากนี้ ทั้งสำเนาในตู้และต้นฉบับยังอยู่)
-                    job.phase = "ตรวจสำเนาที่เข้ารหัส"
-                    rep.label("ตรวจสำเนาที่เข้ารหัส ${i + 1}/${sources.size}  ${s.name}")
+                    job.file(d.idx + 1, s.name, sz, "ตรวจสำเนาที่เข้ารหัส")
+                    rep.label("ตรวจสำเนาที่เข้ารหัส ${d.idx + 1}/${sources.size}  ${s.name}")
                     val encHash = java.security.MessageDigest.getInstance("SHA-256")
                     val verified = try {
-                        vault.decryptTo(fid, object : java.io.OutputStream() {
+                        vault.decryptTo(d.p.fid, object : java.io.OutputStream() {
                             override fun write(b: Int) { encHash.update(b.toByte()) }
                             override fun write(b: ByteArray, off: Int, len: Int) { encHash.update(b, off, len) }
-                        }) { n -> job.advance(sz + n) }
-                        java.security.MessageDigest.isEqual(srcHash.digest(), encHash.digest())
+                        }) { n -> job.advance(n) }
+                        java.security.MessageDigest.isEqual(d.digest, encHash.digest())
                     } catch (e: Exception) { false }
                     if (!verified) {
                         errors.add("⚠ ${s.name}: ตรวจสำเนาที่เข้ารหัสไม่ผ่าน – ไม่ได้ลบต้นฉบับ (ลองนำเข้าใหม่)")
                         continue
                     }
                     job.phase = "ลบต้นฉบับแบบเขียนทับ"
-                    rep.label("ลบต้นฉบับแบบเขียนทับ ${i + 1}/${sources.size}  ${s.name}")
+                    rep.label("ลบต้นฉบับแบบเขียนทับ ${d.idx + 1}/${sources.size}  ${s.name}")
                     val r = when {
                         s.file != null -> Storage.wipeFile(app, s.file)
                         s.uri != null -> Storage.wipeDocument(app, s.uri)
@@ -955,14 +980,36 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     when (r) {
                         Storage.Wipe.OK -> wiped++
-                        Storage.Wipe.DELETED_ONLY -> {
-                            deletedOnly++
+                        Storage.Wipe.DELETED_ONLY ->
                             errors.add("⚠ ${s.name}: ลบต้นฉบับแล้ว แต่เขียนทับเนื้อไฟล์ไม่ได้ (ข้อมูลเดิมอาจกู้คืนได้ด้วยเครื่องมือพิเศษ)")
-                        }
                         Storage.Wipe.FAILED -> errors.add("⚠ ${s.name}: เข้ารหัสแล้ว แต่ลบต้นฉบับไม่ได้ (เช่น ไฟล์บนคลาวด์) – ต้นฉบับยังอยู่")
                     }
                 }
             }
+
+            for ((i, s) in sources.withIndex()) {
+                if (cancelRequested) { cancelled = true; break }
+                val sz = maxOf(0L, s.size)
+                job.file(i + 1, s.name, sz, "เข้ารหัส")
+                val srcHash = java.security.MessageDigest.getInstance("SHA-256")
+                try {
+                    val fd = folderFor(s.folderPath)
+                    val p = s.open(app).use { input ->
+                        val counted = CountingInput(input) { n -> checkCancel(); job.advance(n) }
+                        vault.encryptPending(java.security.DigestInputStream(counted, srcHash), s.name, s.mime, fd, s.size) { pct ->
+                            rep.label("เข้ารหัส ${i + 1}/${sources.size}  ${s.name}  $pct")
+                        }
+                    }
+                    batch.add(Done(i, s, p, srcHash.digest()))
+                } catch (e: Throwable) {
+                    if (e is CancellationException) { flush(); throw e }
+                    if (e is JobCancelled) { cancelled = true; break }
+                    errors.add("${s.name}: เข้ารหัสไม่สำเร็จ – ${e.message ?: e.javaClass.simpleName}")
+                    continue
+                }
+                if (batch.size >= 100 || android.os.SystemClock.elapsedRealtime() - lastFlush > 3000) flush()
+            }
+            flush()                                            // ชุดสุดท้าย (รวมตอนกดยกเลิก: ไฟล์ที่เข้ารหัสเสร็จแล้วเก็บไว้)
             if (wipe && base != null) {
                 // ลบโฟลเดอร์ต้นทางที่ว่างแล้ว (ไม่ทิ้งชื่อโฟลเดอร์ไว้) – ไม่ลบโฟลเดอร์มาตรฐาน เช่น DCIM, Pictures, Download
                 val dirs = sources.mapNotNull { it.file?.parentFile }.toSet() + base
@@ -977,8 +1024,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             }
         }
         refresh()
-        if (errors.isNotEmpty()) show(AskInfo("บางรายการมีปัญหา", errors.take(15).joinToString("\n")))
-        else notice = "เข้ารหัสแล้ว ${sources.size} ไฟล์" + if (wipe) " • ลบต้นฉบับแบบเขียนทับ $wiped ไฟล์" else ""
+        val head = if (cancelled) "ยกเลิกแล้ว – เข้ารหัสเสร็จ $added จาก ${sources.size} ไฟล์ (ไฟล์ที่เหลือไม่ได้แตะ ต้นฉบับยังอยู่)" else null
+        if (errors.isNotEmpty() || cancelled) show(AskInfo(if (cancelled) "ยกเลิกการนำเข้า" else "บางรายการมีปัญหา",
+            listOfNotNull(head).plus(errors.take(15)).joinToString("\n")))
+        else notice = "เข้ารหัสแล้ว $added ไฟล์" + if (wipe) " • ลบต้นฉบับแบบเขียนทับ $wiped ไฟล์" else ""
     }
 
     // ================================================================== โฟลเดอร์ / ข้อความ / เปลี่ยนชื่อ / ย้าย / ลบ
@@ -1098,19 +1147,28 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val written = ArrayList<File>()
         val failed = ArrayList<String>()
         var okCount = 0
+        var cancelled = false
         val tree = holdTree(uri, dest)
         try { task("กำลังถอดรหัส…", true, keepAlive = true) { rep ->
             val sizes = items.map { maxOf(0L, entryOf(it.first)?.size ?: 0L) }
             val job = rep.start("กำลังส่งออก (ถอดรหัส + ตรวจอ่านกลับ)", items.size, sizes.sum() * 2, sizes.sum())
+            // โฟลเดอร์ปลายทางที่สร้าง/หาไว้แล้ว – SAF หาโฟลเดอร์ย่อยด้วยการไล่รายชื่อทั้งโฟลเดอร์ (ช้ามากถ้าทำทุกไฟล์)
+            val dirs = HashMap<List<String>, Dest>()
+            fun dirFor(path: List<String>): Dest {
+                if (path.isEmpty()) return dest
+                dirs[path]?.let { return it }
+                return dirFor(path.dropLast(1)).child(Mime.safeName(path.last())).also { dirs[path] = it }
+            }
             for ((i, p) in items.withIndex()) {
+                if (cancelRequested) { cancelled = true; break }
                 val (fid, path) = p
-                val e = entryOf(fid) ?: continue
+                val e = entryOf(fid)
+                if (e == null) { failed.add("(ไฟล์ถูกลบออกจากตู้ระหว่างส่งออก)"); continue }
                 val sz = sizes[i]
                 job.file(i + 1, e.name, sz * 2, "ถอดรหัส")
                 rep.label("ถอดรหัส ${i + 1}/${items.size}  ${e.name}")
                 try {
-                    var d = dest
-                    for (part in path) d = d.child(Mime.safeName(part))
+                    val d = dirFor(path)
                     val res = if (strip && e.kind == "image") Media.stripMetadata(vault, fid) else null
                     if (strip && e.kind == "image" && res == null) kept++
                     val out = if (res != null) {
@@ -1127,13 +1185,16 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     okCount++
                 } catch (ex: Exception) {
                     if (ex is CancellationException) throw ex
+                    if (ex is JobCancelled) { cancelled = true; break }
                     failed.add("${e.name}: ${ex.message ?: ex.javaClass.simpleName}")
                 }
             }
             Storage.scan(app, written)
         } } finally { releaseTree(tree) }
         val extra = if (kept > 0) "\n($kept รูปลบข้อมูลแฝงไม่ได้ เช่น HEIC – ส่งออกแบบเดิม)" else ""
-        if (failed.isEmpty()) notice = "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)" + extra.replace("\n", " ")
+        if (cancelled) show(AskInfo("ยกเลิกการส่งออก", "ส่งออกเสร็จ $okCount จาก ${items.size} ไฟล์ (ไฟล์ที่เสร็จตรวจอ่านกลับแล้ว • ไฟล์ที่ค้างครึ่งทางถูกลบทิ้ง)" +
+            (if (failed.isNotEmpty()) "\n\nไม่สำเร็จ ${failed.size} ไฟล์:\n" + failed.take(10).joinToString("\n") else "") + extra))
+        else if (failed.isEmpty()) notice = "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)" + extra.replace("\n", " ")
         else show(AskInfo("ส่งออกไม่ครบ", "สำเร็จ $okCount จาก ${items.size} ไฟล์ (ไฟล์ที่สำเร็จตรวจอ่านกลับแล้วตรงทุกไบต์)\n\n" +
             "ไม่สำเร็จ ${failed.size} ไฟล์ (ลบไฟล์ที่เขียนไม่ครบทิ้งแล้ว):\n" + failed.take(15).joinToString("\n") + extra))
     }
@@ -1173,7 +1234,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             var n = 0L
             java.security.DigestOutputStream(os, wrote).use { o ->
                 body(object : java.io.FilterOutputStream(o) {
-                    override fun write(b: ByteArray, off: Int, len: Int) { o.write(b, off, len); n += len; onBytes?.invoke(0, n) }
+                    override fun write(b: ByteArray, off: Int, len: Int) { checkCancel(); o.write(b, off, len); n += len; onBytes?.invoke(0, n) }
                     override fun write(b: Int) { o.write(b); n++ }
                     override fun close() {}
                 })
@@ -1182,7 +1243,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             var m = 0L
             d.openRead(path).use { ins ->
                 val buf = ByteArray(1 shl 16)
-                while (true) { val r = ins.read(buf); if (r < 0) break; back.update(buf, 0, r); m += r; onBytes?.invoke(1, m) }
+                while (true) { checkCancel(); val r = ins.read(buf); if (r < 0) break; back.update(buf, 0, r); m += r; onBytes?.invoke(1, m) }
                 java.util.Arrays.fill(buf, 0)
             }
             if (m != n || !java.security.MessageDigest.isEqual(wrote.digest(), back.digest()))
@@ -1205,7 +1266,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         os.use { o ->
             src().use { i ->
                 val buf = ByteArray(1 shl 16)
-                while (true) { val r = i.read(buf); if (r < 0) break; o.write(buf, 0, r); h.update(buf, 0, r); n += r; onBytes(0, n) }
+                while (true) { checkCancel(); val r = i.read(buf); if (r < 0) break; o.write(buf, 0, r); h.update(buf, 0, r); n += r; onBytes(0, n) }
             }
         }
         val b = java.security.MessageDigest.getInstance("SHA-256")
@@ -1233,15 +1294,22 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             shareDir.mkdirs(); Dest.Local(shareDir)
         }
         val made = ArrayList<File>()
+        var okCount = 0
+        var cancelled = false
+        val failed = ArrayList<String>()
         val tree = if (mode == "folder") lastTree?.let { holdTree(it, dest) } else null
         try { task("กำลังสร้างไฟล์แชร์…", true, keepAlive = true) { rep ->
             val sizes = sel.map { maxOf(0L, entryOf(it)?.size ?: 0L) }
             val job = rep.start("กำลังสร้างไฟล์แชร์ .bsx", sel.size, sizes.sum() * 2, sizes.sum())
             for ((i, fid) in sel.withIndex()) {
+                if (cancelRequested) { cancelled = true; break }
                 rep.label("สร้างไฟล์แชร์ ${i + 1}/${sel.size}")
-                val e = entryOf(fid) ?: continue
+                val e = entryOf(fid)
+                if (e == null) { failed.add("(ไฟล์ถูกลบออกจากตู้ระหว่างสร้างไฟล์แชร์)"); continue }
                 job.file(i + 1, e.name, sizes[i] * 2, "เข้ารหัสด้วยรหัสแชร์")
-                val res = if (strip && e.kind == "image") Media.stripMetadata(vault, fid) else null
+                // ไฟล์หนึ่งล้มเหลว = ข้ามไปทำไฟล์ที่เหลือต่อ แล้วรายงาน (เดิมทั้งงานหยุด ไฟล์ที่ทำไปแล้วค้างโดยไม่บอก)
+                val res = try { if (strip && e.kind == "image") Media.stripMetadata(vault, fid) else null }
+                catch (ex: Exception) { failed.add("${e.name}: ${ex.message ?: ex.javaClass.simpleName}"); continue }
                 // ชื่อไฟล์ .bsx เป็นเลขสุ่ม ไม่เปิดเผยชื่อจริงบนคลาวด์ – เขียนชื่อชั่วคราว + อ่านกลับตรวจ แล้วค่อยตั้งชื่อ
                 val path = try {
                     writeVerified(dest, Crypto.hex(Crypto.random(6)) + ".bsx", "application/octet-stream", tree, { ph, n ->
@@ -1253,10 +1321,22 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                             vault.exportShareData(res.first, name, Mime.guess(name, "image/jpeg"), o, pw)
                         } else vault.exportShare(fid, o, pw)
                     }
+                } catch (ex: Exception) {
+                    if (ex is CancellationException) throw ex
+                    if (ex is JobCancelled) { cancelled = true; break }
+                    failed.add("${e.name}: ${ex.message ?: ex.javaClass.simpleName}")
+                    continue
                 } finally { res?.let { java.util.Arrays.fill(it.first, 0) } }
+                okCount++
                 if (dest is Dest.Local) made.add(File(path))
             }
         } } finally { releaseTree(tree) }
+        if (cancelled || failed.isNotEmpty()) {
+            show(AskInfo(if (cancelled) "ยกเลิกการแชร์" else "แชร์ไม่ครบ", "สร้างไฟล์ .bsx สำเร็จ $okCount จาก ${sel.size} ไฟล์" +
+                (if (failed.isNotEmpty()) "\n\nไม่สำเร็จ ${failed.size} ไฟล์:\n" + failed.take(10).joinToString("\n") else "") +
+                (if (mode == "apps" && okCount > 0) "\n\nจะส่งเฉพาะไฟล์ที่สำเร็จ" else "")))
+        }
+        if (okCount == 0) return@flow
         if (mode == "apps") {
             val auth = app.packageName + ".files"
             val uris = ArrayList(made.map { FileProvider.getUriForFile(app, auth, it) })
@@ -1268,7 +1348,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             }
             startExternal(Intent.createChooser(send, "ส่งไฟล์ .bsx (เข้ารหัสอยู่)").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         } else {
-            show(AskInfo("แชร์แบบเข้ารหัส", "สร้างไฟล์ .bsx ${sel.size} ไฟล์แล้ว (${dest.label})\n\n" +
+            show(AskInfo("แชร์แบบเข้ารหัส", "สร้างไฟล์ .bsx $okCount ไฟล์แล้ว (${dest.label})\n\n" +
                 "อัปขึ้นคลาวด์หรือส่งต่อได้เลย ไฟล์ยังเข้ารหัส AES-256 อยู่\nเปิดได้ด้วย BestSpace → 'นำเข้า .bsx' + รหัสแชร์เท่านั้น"))
         }
     }
@@ -1279,23 +1359,31 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val pw = show(AskInput("รหัสแชร์", "ใส่รหัสแชร์ของไฟล์ .bsx", password = true)) ?: return@flow
         val target = if (query.isNotBlank()) null else folder
         val errors = ArrayList<String>()
+        var okCount = 0
+        var cancelled = false
         task("กำลังนำเข้า…", true, keepAlive = true) { rep ->
             val sizes = uris.map { maxOf(0L, Storage.size(app, it)) }
             val job = rep.start("กำลังนำเข้า .bsx", uris.size, sizes.sum())
             for ((i, u) in uris.withIndex()) {
+                if (cancelRequested) { cancelled = true; break }
                 rep.label("นำเข้า ${i + 1}/${uris.size}")
                 val name = Storage.displayName(app, u)
                 job.file(i + 1, name, sizes[i], "คัดลอก + ตรวจความสมบูรณ์")
                 try {
                     (app.contentResolver.openInputStream(u) ?: throw VaultException("เปิด $name ไม่ได้")).use {
-                        vault.importShare(CountingInput(it) { n -> job.advance(n) }.buffered(1 shl 16), name, pw, target)
+                        vault.importShare(CountingInput(it) { n -> checkCancel(); job.advance(n) }.buffered(1 shl 16), name, pw, target)
                     }
-                } catch (e: Exception) { errors.add(e.message ?: "$name: ผิดพลาด") }
+                    okCount++
+                } catch (e: Exception) {
+                    if (e is JobCancelled) { cancelled = true; break }
+                    errors.add(e.message ?: "$name: ผิดพลาด")
+                }
             }
         }
         refresh()
-        if (errors.isNotEmpty()) show(AskInfo("นำเข้า .bsx", errors.take(15).joinToString("\n")))
-        else notice = "นำเข้าแล้ว ${uris.size} ไฟล์"
+        if (errors.isNotEmpty() || cancelled) show(AskInfo("นำเข้า .bsx", "นำเข้าสำเร็จ $okCount จาก ${uris.size} ไฟล์" +
+            (if (cancelled) " (ยกเลิกแล้ว)" else "") + (if (errors.isNotEmpty()) "\n\n" + errors.take(15).joinToString("\n") else "")))
+        else notice = "นำเข้าแล้ว $okCount ไฟล์"
     }
 
     fun openExternal(fid: String) = flow {
@@ -1369,8 +1457,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val report = ArrayList<String>()
         if ("mem" in opts) {
             viewer = null; releasePlayer()
-            val old: List<Bitmap>
-            synchronized(thumbs) { old = thumbs.values.map { it.bitmap }; thumbs.clear() }
+            val old = clearThumbs()
             Handler(Looper.getMainLooper()).postDelayed({ old.forEach { Media.wipeBitmap(it) } }, 800)
             thumbEpoch++
         }

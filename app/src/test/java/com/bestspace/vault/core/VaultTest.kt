@@ -201,4 +201,59 @@ class VaultTest {
         val expect = ByteArray(256 * 9000) { it.toByte() }
         v.openReader(fid).use { assertArrayEquals(expect, it.asInputStream().readBytes()) }
     }
+
+    /** นำเข้า .bsx เดิมซ้ำหลังลบ: ต้องได้รหัสไฟล์ใหม่ (ไม่ติด tombstone → ไม่หายเองตอนรวมดัชนีกับเครื่องอื่น)
+     *  และคีย์ของไฟล์ในตู้ต้องไม่ใช่คีย์ของผู้ส่ง */
+    @Test fun reimportedShareSurvivesTombstoneMerge() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), null)
+        v.create("pass-1234", useKeyfile = false)
+        val data = ByteArray(Vault.CHUNK + 4321) { (it * 7).toByte() }
+        val src = v.addFile(ByteArrayInputStream(data), "clip.mp4", null, null)
+        val bsx = java.io.ByteArrayOutputStream().also { v.exportShare(src, it, "share-pw-1") }.toByteArray()
+        try { v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null); fail() } catch (e: VaultException) {}  // ต้นฉบับยังอยู่
+        v.deleteMany(listOf(src), emptyList())
+        val a = v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null)
+        assertTrue(a != src)
+        try { v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null); fail() } catch (e: VaultException) {}  // ซ้ำ
+        v.deleteMany(listOf(a), emptyList())
+        val b = v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null)
+        assertTrue(b != src && b != a)
+        assertArrayEquals(data, v.readBytes(b))
+        // รวมกับดัชนีของ "อีกเครื่อง" ที่มี tombstone ของไฟล์เดิม → ไฟล์ที่นำเข้าใหม่ต้องยังอยู่
+        @Suppress("UNCHECKED_CAST")
+        val other = Json.obj(Json.write(v.index!!)).also { it["files"] = linkedMapOf<String, Any?>() }
+        val (merged, _) = Vault.mergeIndex(Json.obj(Json.write(v.index!!)), other)
+        assertTrue(merged["files"].asMap().containsKey(b))
+        assertTrue(v.filesDir.listFiles()!!.none { it.name.endsWith(".tmp") })
+    }
+
+    /** นำเข้าจำนวนมาก: ลงดัชนีทีละชุด – ชุดที่ยังไม่ลงดัชนีตอนดับ ถูกเก็บกวาด, ชุดที่ลงแล้วอยู่ครบ */
+    @Test fun batchedCommitAndInterruptedBatch() {
+        val dir = tmp()
+        val root = File(dir, ".bestspace")
+        val j = Journal(File(dir, "cfg/jobs.json"))
+        val v = Vault(root, null).also { it.journal = j }
+        v.create("pass-1234", useKeyfile = false)
+        val batch = (0 until 40).map { v.encryptPending(ByteArrayInputStream("f$it".toByteArray()), "f$it.txt", null, null) }
+        assertEquals(40, j.entries().size)
+        val before = v.indexFile.lastModified()
+        v.commitPending(batch)
+        assertTrue(j.entries().isEmpty())
+        assertEquals(40, v.files().size)
+        assertArrayEquals("f7".toByteArray(), v.readBytes(batch[7].fid))
+        // ชุดที่สองเข้ารหัสแล้วแต่ "ดับ" ก่อนลงดัชนี (จำลอง: งานของโปรเซสเก่า)
+        val lost = (0 until 5).map { v.encryptPending(ByteArrayInputStream("g$it".toByteArray()), "g$it.txt", null, null) }
+        val stale = j.entries()
+        v.lock()
+        val v2 = Vault(root, null).also { it.journal = j }
+        // งานใน journal เป็นของโปรเซสนี้ (live) → จำลองว่าเป็นของโปรเซสเก่า: ลบออก (ล้างสถานะ live) แล้วเขียนกลับ
+        stale.keys.forEach { j.remove(it) }
+        j.file.writeText(Json.write(LinkedHashMap<String, Any?>(stale)))
+        v2.unlock("pass-1234")
+        assertEquals(5, v2.recoverInterrupted())
+        assertEquals(40, v2.files().size)
+        lost.forEach { assertTrue(!v2.blob(it.fid).exists()) }
+        assertTrue(before <= v2.indexFile.lastModified())
+    }
 }

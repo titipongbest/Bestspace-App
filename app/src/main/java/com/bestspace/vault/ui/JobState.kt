@@ -72,3 +72,6 @@ class CountingInput(inp: java.io.InputStream, private val cb: (Long) -> Unit) : 
     }
     override fun skip(k: Long): Long { val r = super.skip(k); if (r > 0) n += r; return r }
 }
+
+/** ผู้ใช้กดยกเลิกงานนำเข้า/ส่งออก */
+class JobCancelled : java.io.IOException("ยกเลิกแล้ว")
