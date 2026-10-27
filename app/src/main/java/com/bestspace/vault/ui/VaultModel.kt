@@ -119,7 +119,7 @@ class Reporter(private val m: VaultModel) {
 
 class VaultModel(private val app: Application) : AndroidViewModel(app) {
     companion object {
-        const val MIN_PASSWORD = 8
+        const val MIN_PASSWORD = 6
         const val IDLE_LOCK_MS = 180_000L       // ไม่มีการใช้งานกี่วินาทีแล้วล็อคเอง (เท่าแอปคอม)
         val KINDS = listOf("all" to "ทั้งหมด", "image" to "รูปภาพ", "video" to "วิดีโอ", "doc" to "เอกสาร", "other" to "อื่นๆ")
         val SORTS = listOf("ใหม่สุด", "เก่าสุด", "ชื่อ A–Z", "ขนาดใหญ่สุด", "กำหนดเอง (กดค้างแล้วลาก)")
