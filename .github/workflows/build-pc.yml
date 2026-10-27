@@ -1,0 +1,93 @@
+name: Build PC
+
+on:
+  push:
+    branches: [main]
+    paths: ["pc/**", ".github/workflows/build-pc.yml"]
+  pull_request:
+    paths: ["pc/**", ".github/workflows/build-pc.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: BestSpace-Windows
+          - os: ubuntu-22.04          # glibc เก่าพอ รันได้บน Ubuntu 22.04 ขึ้นไป
+            name: BestSpace-Ubuntu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: pc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update -q && sudo apt-get install -y -q libportaudio2 xvfb; fi
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller==6.11.1
+
+      - name: Core tests
+        shell: bash
+        run: |
+          python -I tests/test_keyloc.py .
+          python -I tests/test_rollback.py .
+          python -I tests/test_core.py .
+
+      - name: Build
+        shell: bash
+        run: pyinstaller --noconfirm --onefile --windowed --collect-all av --name BestSpace bestspace.py
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p /tmp/smoke && cp dist/BestSpace /tmp/smoke/
+          set +e; xvfb-run -a timeout 20 /tmp/smoke/BestSpace; rc=$?; set -e
+          echo "exit code $rc"; test "$rc" -eq 124     # 124 = ยังเปิดอยู่จนหมดเวลา (เริ่มได้ปกติ)
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\smoke | Out-Null
+          Copy-Item dist\BestSpace.exe C:\smoke\
+          $p = Start-Process C:\smoke\BestSpace.exe -PassThru
+          Start-Sleep 25
+          $p.Refresh()
+          $title = $p.MainWindowTitle
+          Write-Host "title: '$title' exited: $($p.HasExited)"
+          if ($p.HasExited) { throw "BestSpace exited early ($($p.ExitCode))" }
+          Stop-Process $p -Force
+          if ($title -ne "BestSpace") { throw "unexpected window: '$title'" }
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out/BestSpace
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp dist/BestSpace.exe out/BestSpace/
+          else
+            cp dist/BestSpace out/BestSpace/ && chmod +x out/BestSpace/BestSpace
+            cp packaging/install-shortcut.sh out/BestSpace/ && chmod +x out/BestSpace/install-shortcut.sh
+          fi
+          cp packaging/README-${RUNNER_OS}.txt out/BestSpace/README.txt
+          (cd out/BestSpace && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: pc/out/
+          if-no-files-found: error
