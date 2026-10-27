@@ -117,6 +117,7 @@ fun GalleryScreen(model: VaultModel) {
     val shown = remember { mutableStateListOf<Item>() }          // ลำดับระหว่างลาก
     var frozen by remember { mutableStateOf<Listing?>(null) }     // ปล่อยแล้ว: แสดงลำดับใหม่จนกว่ารายการจะโหลดใหม่
     var pressKey by remember { mutableStateOf<String?>(null) }   // รายการที่ถูกกดค้าง
+    var pressSelected by remember { mutableStateOf(false) }      // กดค้างครั้งนี้เพิ่มรายการเข้า "เลือก" ไปแล้ว
     var dragKey by remember { mutableStateOf<String?>(null) }    // ไฟล์ที่กำลังลาก
     var dragStart by remember { mutableStateOf(Offset.Zero) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
@@ -145,6 +146,7 @@ fun GalleryScreen(model: VaultModel) {
         if (dragKey != null) {
             if (commit) { frozen = curL; model.reorder(shown.filter { !it.isDir }.map { it.id }) }
         } else if (commit && k != null && k !in sel) sel.add(k)        // กดค้างแล้วปล่อย = เลือก (เหมือนเดิม)
+        pressSelected = false
         pressKey = null; dragKey = null; dragDelta = Offset.Zero; autoScroll = 0f
     }
     LaunchedEffect(dragKey) {                                     // ลากไปชิดขอบบน/ล่าง = เลื่อนรายการตาม
@@ -229,6 +231,10 @@ fun GalleryScreen(model: VaultModel) {
                                     dragStart = Offset(inf.offset.x.toFloat(), inf.offset.y.toFloat())
                                     dragDelta = Offset.Zero
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    // เลือกทันทีที่เครื่องสั่น ไม่ต้องรอปล่อยนิ้ว
+                                    val k = pressKey
+                                    pressSelected = k != null && k !in sel
+                                    if (k != null && pressSelected) sel.add(k)
                                 }
                             },
                             onDrag = { change, amount ->
@@ -240,6 +246,8 @@ fun GalleryScreen(model: VaultModel) {
                                         val now = if (frozen === curL) shown.toList() else curL.items
                                         if (now.firstOrNull { it.id == k }?.isDir == false) {
                                             shown.clear(); shown.addAll(now); dragKey = k
+                                            // กลายเป็นการลากจัดลำดับ → ยกเลิกการเลือกที่เพิ่งเพิ่มตอนกดค้าง (เหมือนเดิม)
+                                            if (pressSelected) { sel.remove(k); pressSelected = false }
                                         }
                                     }
                                     if (dragKey != null) {
