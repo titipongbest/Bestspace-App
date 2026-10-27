@@ -175,6 +175,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var filter by mutableStateOf("all")
     var sort by mutableIntStateOf(prefs.getInt("sort", 0))
     var columns by mutableIntStateOf(prefs.getInt("columns", 3))
+    var numpad by mutableStateOf(prefs.getBoolean("numpad", true))   // หน้าปลดล็อค: ปุ่มตัวเลขในแอป แทนคีย์บอร์ดของเครื่อง
     var version by mutableIntStateOf(0)
     var thumbEpoch by mutableIntStateOf(0)       // เพิ่มเมื่อภาพย่อเปลี่ยน (ตั้งภาพปก / ล้างแคช)
     var fsLandscape by mutableStateOf(true)
@@ -778,6 +779,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setSortMode(i: Int) { sort = i; prefs.edit().putInt("sort", i).apply(); refresh() }
+    fun setNumpadMode(on: Boolean) { numpad = on; prefs.edit().putBoolean("numpad", on).apply() }
     fun setCols(n: Int) { columns = n.coerceIn(2, 6); prefs.edit().putInt("columns", columns).apply() }
 
     /** ลากเรียงไฟล์เสร็จ: visible = ไฟล์ที่เห็นอยู่ (ตามแท็บกรอง) ในลำดับใหม่
