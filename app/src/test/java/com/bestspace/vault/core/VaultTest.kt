@@ -70,7 +70,7 @@ class VaultTest {
     @Test fun folderPinSurvivesReopen() {
         val dir = tmp()
         val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
-        v.create("pass-1234")
+        v.create("pass-1234", useKeyfile = false)
         val a = v.createFolder("A", null); val b = v.createFolder("B", null)
         v.setFoldersPinned(listOf(b), true)
         v.lock(); v.unlock("pass-1234")
