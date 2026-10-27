@@ -60,11 +60,11 @@ import org.json.JSONObject
 /**
  * หน้าพราง: แอปจดโน้ต/สิ่งที่ต้องทำธรรมดา ๆ
  * – แตะปุ่ม + = เพิ่มโน้ตตามปกติ
- * – กดปุ่ม + ค้างไว้ 3 วินาที = เข้าหน้ารหัสผ่านของตู้ (ไม่มีสั่น/ภาพบอกใบ้)
+ * – กดปุ่ม + ค้างไว้ 2 วินาที = เข้าหน้ารหัสผ่านของตู้ (ไม่มีสั่น/ภาพบอกใบ้)
  * โน้ตเก็บแยกจากตู้ (SharedPreferences ของแอป) ไม่เกี่ยวกับข้อมูลที่เข้ารหัส
  */
 object DecoyNotes {
-    const val HOLD_MS = 3000L
+    const val HOLD_MS = 2000L
 
     data class Note(val id: Long, val text: String, val done: Boolean)
 
@@ -147,7 +147,7 @@ fun DecoyScreen(onHold: () -> Unit) {
             }
         }
 
-        // ปุ่มเพิ่มโน้ต – แตะ = เพิ่มโน้ต, ค้าง 3 วิ = เปิดหน้ารหัสผ่าน
+        // ปุ่มเพิ่มโน้ต – แตะ = เพิ่มโน้ต, ค้าง 2 วิ = เปิดหน้ารหัสผ่าน
         Box(
             Modifier.align(Alignment.BottomEnd).padding(20.dp).size(60.dp)
                 .shadow(6.dp, CircleShape).background(NoteColors.Accent, CircleShape)
@@ -159,7 +159,7 @@ fun DecoyScreen(onHold: () -> Unit) {
                             waitForUpOrCancellation().also { released = true }
                         }
                         when {
-                            !released -> hold()                  // ค้างครบ 3 วิ
+                            !released -> hold()                  // ค้างครบ 2 วิ
                             up != null -> { up.consume(); adding = true }   // แตะปกติ
                         }
                     }

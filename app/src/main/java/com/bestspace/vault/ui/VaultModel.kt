@@ -150,7 +150,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         private set
 
     var gate by mutableStateOf(Gate.PERMISSION)
-    /** หน้าพราง (แอปโน้ต) อยู่หน้าสุดเสมอจนกว่าจะกดปุ่ม + ค้าง 3 วิ; ล็อค/ออกจากแอป = กลับมาหน้าพราง */
+    /** หน้าพราง (แอปโน้ต) อยู่หน้าสุดเสมอจนกว่าจะกดปุ่ม + ค้าง 2 วิ; ล็อค/ออกจากแอป = กลับมาหน้าพราง */
     var decoy by mutableStateOf(true)
     var busy by mutableStateOf<String?>(null)
     var progress by mutableFloatStateOf(-1f)
@@ -274,7 +274,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun lockout() = Lockout(vault, app.filesDir)
 
-    /** กดปุ่มเพิ่มโน้ตค้าง 3 วิ → เข้าหน้าตู้ (ขอสิทธิ์/สร้างตู้/ใส่รหัส) */
+    /** กดปุ่มเพิ่มโน้ตค้าง 2 วิ → เข้าหน้าตู้ (ขอสิทธิ์/สร้างตู้/ใส่รหัส) */
     fun revealVault() {
         if (gate != Gate.MAIN) { gate = initialGate(); refreshWait() }
         decoy = false
