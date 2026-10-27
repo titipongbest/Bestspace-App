@@ -89,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -160,7 +161,19 @@ fun GalleryScreen(model: VaultModel) {
         if (model.query == lastQuery) return@LaunchedEffect
         delay(250); lastQuery = model.query; model.refresh()
     }
-    LaunchedEffect(model.folder, l.searching) { try { grid.scrollToItem(0) } catch (_: Exception) {} }
+    // จำตำแหน่งเลื่อนของแต่ละโฟลเดอร์ (ในหน่วยความจำเท่านั้น) → กดย้อนกลับแล้วอยู่ที่เดิม, เข้าโฟลเดอร์ใหม่ = เริ่มบนสุด
+    val scrollMemo = remember { HashMap<String?, Pair<Int, Int>>() }
+    val listFolder = l.crumbs.lastOrNull()?.first
+    var prevFolder by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(listFolder, l.searching) {
+        if (l.searching) { try { grid.scrollToItem(0) } catch (_: Exception) {}; return@LaunchedEffect }
+        if (listFolder != prevFolder && prevFolder in l.crumbs.map { it.first }) scrollMemo.remove(listFolder)  // ลงไปโฟลเดอร์ย่อย
+        prevFolder = listFolder
+        val p = scrollMemo[listFolder]
+        try { grid.scrollToItem(p?.first ?: 0, p?.second ?: 0) } catch (_: Exception) {}
+        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+            .collect { scrollMemo[listFolder] = it }
+    }
     BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.searchOpen)) {
         when {
             sel.isNotEmpty() -> sel.clear()
