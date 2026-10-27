@@ -392,15 +392,15 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     Text("${Media.fmtDuration(shown / 1000.0)} / ${Media.fmtDuration(dur / 1000.0)}", color = Color.White, fontSize = 12.sp)
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = { player.seekTo((pos - 10_000).coerceAtLeast(0)) }) { Icon(Icons.Filled.Replay10, "ย้อน 10 วิ", tint = Color.White) }
-                    IconButton(onClick = playPause) {
+                    IconButton(onClick = playPause, modifier = Modifier.size(64.dp)) {   // ปุ่มใหญ่ กดง่าย
                         Icon(if (ended) Icons.Filled.Replay else if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            "เล่น/หยุด", tint = Color.White, modifier = Modifier.size(32.dp))
+                            "เล่น/หยุด", tint = Color.White, modifier = Modifier.size(44.dp))
                     }
                     IconButton(onClick = { player.seekTo(if (dur > 0) minOf(dur, pos + 10_000) else pos + 10_000) }) {
                         Icon(Icons.Filled.Forward10, "ข้าม 10 วิ", tint = Color.White)
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f }) {
+                    if (!isVideo) IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f }) {   // วิดีโอ: ไม่มีปุ่มเสียง
                         Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, "เสียง", tint = Color.White)
                     }
                     if (isVideo) {
