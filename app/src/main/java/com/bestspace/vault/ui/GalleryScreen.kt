@@ -377,6 +377,12 @@ private fun SelectionBar(model: VaultModel) {
                     val oneItem = one?.let { id -> model.listing.items.firstOrNull { it.id == id } }
                     if (oneItem != null && oneItem.media && model.folder != null && !model.listing.searching)
                         DropdownMenuItem(text = { Text("🖼 ตั้งเป็นภาพปกโฟลเดอร์นี้") }, onClick = { menu = false; model.setFolderCoverTo(oneItem.id) })
+                    val dirSel = sel.isNotEmpty() && sel.all { Vault.isDir(it) }
+                    if (dirSel) {
+                        val allPinned = sel.all { id -> model.listing.items.firstOrNull { it.id == id }?.pinned == true }
+                        DropdownMenuItem(text = { Text(if (allPinned) "📌 เลิกปักหมุด" else "📌 ปักหมุดไว้บนสุด") },
+                            onClick = { menu = false; model.pinFolders(sel.toList(), !allPinned) })
+                    }
                     if (one != null && !Vault.isDir(one)) {
                         DropdownMenuItem(text = { Text("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") }, onClick = { menu = false; model.openExternal(one) })
                         DropdownMenuItem(text = { Text("ℹ ข้อมูลไฟล์") }, onClick = { menu = false; model.fileInfo(one) })
@@ -434,6 +440,7 @@ private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -
             if (item.isDir) {
                 if (t != null) Box(Modifier.fillMaxSize().background(Color(0x66000000)))
                 Icon(Icons.Filled.Folder, null, tint = Palette.Folder, modifier = Modifier.align(Alignment.Center).size(44.dp))
+                if (item.pinned) Text("📌", fontSize = 14.sp, modifier = Modifier.align(Alignment.TopStart).padding(5.dp))
                 Text("${item.count}", color = Color.White, fontSize = 11.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
                         .background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))

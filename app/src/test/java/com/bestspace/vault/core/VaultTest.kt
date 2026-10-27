@@ -67,6 +67,21 @@ class VaultTest {
         try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
     }
 
+    @Test fun folderPinSurvivesReopen() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        v.create("pass-1234")
+        val a = v.createFolder("A", null); val b = v.createFolder("B", null)
+        v.setFoldersPinned(listOf(b), true)
+        v.lock(); v.unlock("pass-1234")
+        assertEquals(true, (v.folders()[b] as Map<*, *>)["pinned"])
+        assertEquals(null, (v.folders()[a] as Map<*, *>)["pinned"])
+        v.setFoldersPinned(listOf(b), false)
+        v.lock(); v.unlock("pass-1234")
+        assertEquals(null, (v.folders()[b] as Map<*, *>)["pinned"])
+        v.lock()
+    }
+
     @Test fun detectsIndexRollback() {
         val dir = tmp()
         val store = GenStore(File(dir, "cfg/seen.json"))

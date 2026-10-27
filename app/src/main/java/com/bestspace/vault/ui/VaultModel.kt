@@ -63,7 +63,7 @@ data class Item(
     val id: String, val name: String, val isDir: Boolean,
     val kind: String = "other", val mime: String = "", val size: Long = 0, val added: Double = 0.0,
     val count: Int = 0, val cover: String? = null, val origin: String? = null,
-    val pos: Double? = null,
+    val pos: Double? = null, val pinned: Boolean = false,
 ) {
     val audio get() = !isDir && Mime.isAudio(name, mime)
     val text get() = !isDir && Mime.isText(name, mime)
@@ -743,7 +743,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             return if (d in vault.folderChain(vault.parentOf(c))) c else null
         }
         fun dirItem(d: String) = Item(d, dirs[d].asMap()["name"].asStr() ?: "?", true, count = count[d] ?: 0,
-            cover = chosenCover(d) ?: cover[d]?.first, added = dirs[d].asMap()["created"].asDouble())
+            cover = chosenCover(d) ?: cover[d]?.first, added = dirs[d].asMap()["created"].asDouble(),
+            pinned = dirs[d].asMap()["pinned"] == true)
         val dirIds = if (q.isNotEmpty()) dirs.keys.filter { (dirs[it].asMap()["name"].asStr() ?: "").lowercase().contains(q) }
         else dirs.keys.filter { vault.parentOf(it) == cur }
         val pool = if (q.isNotEmpty()) ents.keys.filter { (ents[it].asMap()["name"].asStr() ?: "").lowercase().contains(q) }
@@ -763,6 +764,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         var dItems = dirIds.map { dirItem(it) }
         sortFiles(files, mode)
         dItems = if (mode == 1) dItems.sortedBy { it.added } else dItems.sortedBy { it.name.lowercase() }
+        dItems = dItems.sortedByDescending { it.pinned }      // โฟลเดอร์ที่ปักหมุดอยู่บนสุด (ลำดับที่เหลือคงเดิม)
         val crumbs = listOf<Pair<String?, String>>(null to "ตู้ของฉัน") +
             vault.folderChain(cur).map { it to (dirs[it].asMap()["name"].asStr() ?: "?") }
         val total = ents.values.sumOf { it.asMap()["size"].asLong() }
@@ -835,6 +837,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         task("กำลังบันทึกภาพปก…") { vault.setFolderCover(d, r.ifEmpty { null }) }
         refresh()
         notice = if (r.isEmpty()) "ภาพปกโฟลเดอร์: อัตโนมัติ (รูป/วิดีโอล่าสุด)" else "ตั้งภาพปกโฟลเดอร์ \"$name\" แล้ว"
+    }
+
+    /** ปักหมุด / เลิกปักหมุดโฟลเดอร์ที่เลือก */
+    fun pinFolders(dids: List<String>, pinned: Boolean) = flow {
+        task(if (pinned) "กำลังปักหมุด…" else "กำลังเลิกปักหมุด…") { vault.setFoldersPinned(dids, pinned) }
+        selected.clear()
+        refresh()
+        notice = if (pinned) "ปักหมุดโฟลเดอร์ไว้บนสุดแล้ว" else "เลิกปักหมุดแล้ว"
     }
 
     /** ตั้งไฟล์ที่เลือกเป็นภาพปกของโฟลเดอร์ที่เปิดอยู่ */

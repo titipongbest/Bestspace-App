@@ -814,6 +814,16 @@ class Vault(val root: File, val keyDir: File?) {
         saveIndex()
     }
 
+    /** ปักหมุดโฟลเดอร์ไว้บนสุด (เก็บในดัชนีที่เข้ารหัส เหมือนภาพปก) */
+    @Synchronized fun setFoldersPinned(dids: Collection<String>, pinned: Boolean) {
+        val dirs = folders()
+        for (did in dids) {
+            val f = dirs[did] as? MutableMap<String, Any?> ?: continue
+            if (pinned) f["pinned"] = true else f.remove("pinned")
+        }
+        saveIndex()
+    }
+
     /** ไฟล์ทั้งหมดใต้โฟลเดอร์ (รวมโฟลเดอร์ย่อย) → (file_id, [ชื่อโฟลเดอร์จาก did ลงไป]) */
     @Synchronized fun walk(did: String): List<Pair<String, List<String>>> {
         val dirs = folders()
