@@ -1,7 +1,8 @@
 BestSpace สำหรับ Ubuntu 22.04 ขึ้นไป (64 บิต)
 
 วิธีใช้
-1. แตกไฟล์ไว้ในโฟลเดอร์ที่เขียนได้ เช่น ~/BestSpace หรือแฟลชไดรฟ์
+1. แตกไฟล์ BestSpace-Ubuntu.tar.gz ไว้ในโฟลเดอร์ที่เขียนได้ เช่น ~/ หรือแฟลชไดรฟ์
+   (คลิกขวา > Extract Here หรือ  tar xzf BestSpace-Ubuntu.tar.gz)
    (โปรแกรมเก็บตู้ ไฟล์กุญแจ และค่าตั้งไว้ข้างตัวโปรแกรม)
 2. ดับเบิลคลิก BestSpace หรือรันในเทอร์มินัล: ./BestSpace
    ถ้าเปิดไม่ได้ ให้คลิกขวา > Properties > ติ๊ก "Allow executing file as program"

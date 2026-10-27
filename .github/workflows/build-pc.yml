@@ -87,6 +87,9 @@ jobs:
           fi
           cp packaging/README-${RUNNER_OS}.txt out/BestSpace/README.txt
           (cd out/BestSpace && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+          if [ "$RUNNER_OS" = "Linux" ]; then      # tar เก็บสิทธิ์รันไฟล์ไว้ (zip ของ artifact ไม่เก็บ)
+            (cd out && tar czf BestSpace-Ubuntu.tar.gz BestSpace && rm -rf BestSpace)
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
