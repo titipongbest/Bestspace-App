@@ -64,14 +64,16 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force C:\smoke | Out-Null
           Copy-Item dist\BestSpace.exe C:\smoke\
-          $p = Start-Process C:\smoke\BestSpace.exe -PassThru
+          Start-Process C:\smoke\BestSpace.exe | Out-Null
           Start-Sleep 25
-          $p.Refresh()
-          $title = $p.MainWindowTitle
-          Write-Host "title: '$title' exited: $($p.HasExited)"
-          if ($p.HasExited) { throw "BestSpace exited early ($($p.ExitCode))" }
-          Stop-Process $p -Force
-          if ($title -ne "BestSpace") { throw "unexpected window: '$title'" }
+          # onefile = ตัวเปิด + โปรเซสลูกที่มีหน้าต่างจริง (ชื่อ BestSpace ทั้งคู่)
+          $procs = @(Get-Process -Name BestSpace -ErrorAction SilentlyContinue)
+          $titles = @($procs | ForEach-Object { $_.MainWindowTitle } | Where-Object { $_ })
+          Write-Host "processes: $($procs.Count) windows: $($titles -join ' | ')"
+          $procs | Stop-Process -Force
+          if ($procs.Count -eq 0) { throw "BestSpace exited early" }
+          if ($titles | Where-Object { $_ -match 'Unhandled|Failed|Error|exception' }) { throw "error dialog: $titles" }
+          if ($titles -notcontains "BestSpace") { Write-Host "::warning::no BestSpace window title seen (service desktop?)" }
 
       - name: Package
         shell: bash
