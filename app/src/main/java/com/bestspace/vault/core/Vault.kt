@@ -365,8 +365,22 @@ class Vault(val root: File, val keyDir: File?) {
     private fun secretFor(meta: Map<String, Any?>): ByteArray? {
         val kf = meta["keyfile"] ?: return null
         val fp = kf.asMap()["fp"].asStr() ?: ""
-        return Keyfiles.find(keyDir, fp) ?: throw KeyfileMissing(fp)
+        return Keyfiles.find(keyDir, fp) ?: located(fp) ?: throw KeyfileMissing(fp)
     }
+
+    /**
+     * ตำแหน่งไฟล์กุญแจที่ผู้ใช้เลือกไว้ (แฟลชไดรฟ์/SD card/คลาวด์ผ่าน SAF) fp → secret
+     * อ่านจากที่นั่นตรงๆ ทุกครั้ง ไม่คัดลอกมาไว้ข้างตู้
+     */
+    @Volatile var keyLocator: ((String) -> ByteArray?)? = null
+
+    private fun located(fp: String): ByteArray? {
+        val sec = try { keyLocator?.invoke(fp) } catch (e: Exception) { null } ?: return null
+        return if (Keyfiles.fp(sec) == fp) sec else { sec.fill(0); null }
+    }
+
+    /** กุญแจของตู้นี้ (จากข้างตู้ หรือจากตำแหน่งที่เลือกไว้) – ไว้สำรอง; null = หาไม่เจอ */
+    fun keySecret(): ByteArray? = keyfileFp()?.let { Keyfiles.find(keyDir, it) ?: located(it) }
 
     /** ใช้ bestspace.key ที่มีอยู่ หรือสุ่มกุญแจใหม่ → (secret, ไฟล์ถ้าสร้างใหม่) */
     private fun getOrMakeSecret(): Pair<ByteArray, File?> {

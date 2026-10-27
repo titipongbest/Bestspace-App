@@ -46,6 +46,27 @@ class VaultTest {
         try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
     }
 
+    @Test fun keyfileReadFromRememberedLocation() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        val kf = v.create("pass-1234", useKeyfile = true)!!
+        val fp = v.keyfileFp()!!
+        val usb = File(dir, "usb").apply { mkdirs() }
+        val moved = File(usb, "my.key"); assertTrue(kf.renameTo(moved))   // ไม่มีสำเนาข้างตู้แล้ว
+        v.lock()
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+        v.keyLocator = { f -> if (f == fp) Keyfiles.read(moved) else null }
+        v.unlock("pass-1234")
+        assertNotNull(v.keySecret()); assertEquals(fp, Keyfiles.fp(v.keySecret()!!))
+        v.lock()
+        moved.delete()                                                  // ถอดแฟลชไดรฟ์ / ไม่มีเน็ต
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+        v.keyLocator = { ByteArray(32) { 7 } }                          // กุญแจผิด = ไม่รับ
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+        v.keyLocator = { throw java.io.IOException("offline") }
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+    }
+
     @Test fun deleteLeavesTombstone() {
         val dir = tmp()
         val v = Vault(File(dir, ".bestspace"), null)

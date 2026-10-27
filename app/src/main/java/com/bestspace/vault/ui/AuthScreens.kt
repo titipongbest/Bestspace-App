@@ -169,7 +169,7 @@ fun UnlockScreen(model: VaultModel) {
         }
         if (needsKey || model.keyMissing) OutlinedButton(onClick = { model.importKeyfile() }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.Key, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-            Text("เลือกไฟล์กุญแจ… (ย้ายเครื่อง/กู้จากที่สำรอง)")
+            Text("เลือกไฟล์กุญแจ… (แฟลชไดรฟ์/คลาวด์/ที่สำรอง)")
         }
         Spacer(Modifier.height(24.dp))
         Text("ผิดได้ ${Lockout.FREE_TRIES} ครั้ง จากนั้นต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 12.sp)
