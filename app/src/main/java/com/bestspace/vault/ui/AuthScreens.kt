@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,11 +51,16 @@ import androidx.compose.ui.unit.sp
 import com.bestspace.vault.core.Lockout
 import kotlinx.coroutines.delay
 
+/** เลขเวอร์ชันของแอป (versionName จาก build) */
+fun appVersion(ctx: android.content.Context): String =
+    try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
+
 @Composable
 private fun Header(title: String, sub: String) {
     Spacer(Modifier.height(40.dp))
     Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(56.dp))
     Text("BestSpace", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
+    Text("v${appVersion(LocalContext.current)}  •  by Northxbar", color = Palette.Muted, fontSize = 12.sp)
     Text(title, color = Palette.Fg, fontSize = 16.sp, textAlign = TextAlign.Center)
     if (sub.isNotEmpty()) Text(sub, color = Palette.Muted, fontSize = 13.sp, textAlign = TextAlign.Center,
         modifier = Modifier.padding(top = 4.dp))

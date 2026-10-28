@@ -1540,6 +1540,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun securityInfo() = flow {
         show(AskInfo("ความปลอดภัย",
+            "BestSpace v${appVersion(app)}  •  by Northxbar\n\n" +
             "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: ${if (vault.needsKeyfile()) (vault.keyfilePath()?.path ?: vault.keyfileFp()?.let { keyUriOf(it) }?.let { "ตำแหน่งที่เลือกไว้: ${Uri.decode(it.lastPathSegment ?: "")}" } ?: "ไม่พบ!") else "ไม่ได้ใช้"}\n\n" +
                 "• เข้ารหัส AES-256-GCM ทุกไฟล์ (คีย์แยกต่อไฟล์) • รหัสผ่าน: scrypt (N=2^17)\n" +
                 "• ดู/เล่น/แก้ไขในแอป: ถอดรหัสในหน่วยความจำเท่านั้น ไม่มีไฟล์ถอดรหัสลงเครื่อง\n" +
