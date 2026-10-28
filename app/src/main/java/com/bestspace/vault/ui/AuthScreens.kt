@@ -169,13 +169,11 @@ fun UnlockScreen(model: VaultModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         // หัวแบบกะทัดรัด – ให้ปุ่มทั้งหมดอยู่พอดีจอโดยไม่ต้องเลื่อน
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(28.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("BestSpace", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
-        }
+        Spacer(Modifier.height(16.dp))
+        Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(44.dp))
+        Text("BestSpace", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
         Text("v${appVersion(LocalContext.current)}  •  by Northxbar", color = Palette.Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(16.dp))
         Text("ใส่รหัสผ่านเพื่อเปิดตู้" + if (needsKey) "  •  🔑 ใช้ไฟล์กุญแจ" else "", color = Palette.Fg, fontSize = 15.sp,
             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         Text(model.vaultDir.absolutePath, color = Palette.Muted, fontSize = 12.sp, textAlign = TextAlign.Center,
