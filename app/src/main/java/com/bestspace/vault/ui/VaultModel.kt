@@ -1117,6 +1117,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     while (cur != null && cur.absolutePath.startsWith(base.absolutePath)) {
                         if (Storage.isStandardDir(cur) || (cur.list()?.isNotEmpty() != false)) break
                         if (!cur.delete()) break
+                        Storage.forgetMedia(app, cur.absolutePath)     // ไม่ให้ชื่อโฟลเดอร์ค้างในแอป Files ของระบบ
                         cur = cur.parentFile
                     }
                 }
@@ -1564,6 +1565,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         task("กำลังล้าง…") {
             if ("tmp" in opts) { wipeTemp(); report.add("ไฟล์ชั่วคราว (เปิดด้วยแอปอื่น / .bsx ที่แชร์) + คลิปบอร์ด: ล้างแล้ว") }
             if ("mem" in opts) { System.gc(); report.add("หน่วยความจำ: ล้างภาพย่อ/รูปที่ถอดรหัสแล้ว") }
+            if ("ghosts" in opts) report.add("รายการไฟล์/โฟลเดอร์ที่ลบแล้วแต่ค้างในแอป Files ของระบบ: ลบ ${Storage.forgetMissingMedia(app)} รายการ")
             if ("systhumbs" in opts) report.add("ภาพย่อของระบบ (.thumbnails): เขียนทับ+ลบ ${Storage.wipeAllSystemThumbs()} ไฟล์")
         }
         if ("quit" in opts) { lockNow(null); bridge?.let { b -> (b as? android.app.Activity)?.finishAndRemoveTask() }; android.os.Process.killProcess(android.os.Process.myPid()); return@flow }

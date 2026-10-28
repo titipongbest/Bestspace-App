@@ -339,6 +339,7 @@ private fun ClearDialog(a: AskClear) {
     var tmp by remember(a) { mutableStateOf(true) }
     var quit by remember(a) { mutableStateOf(false) }
     var sys by remember(a) { mutableStateOf(false) }
+    var ghosts by remember(a) { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = { a.result.complete(null) },
         title = { Text("🧹 ล้างแคชและร่องรอย") },
@@ -350,13 +351,15 @@ private fun ClearDialog(a: AskClear) {
                 Opt(sys, { sys = it }, "ภาพย่อทั้งหมดที่ระบบเก็บไว้ (Pictures/Movies/DCIM/.thumbnails)",
                     "รวมภาพย่อของรูป/วิดีโอต้นฉบับที่เคยเปิดดูก่อนนำเข้าตู้ – ระบบจะสร้างใหม่เองเมื่อจำเป็น " +
                         "(ภาพย่อในแอปแกลเลอรีของผู้ผลิต/Google Photos แอปนี้เข้าไม่ถึง)")
+                Opt(ghosts, { ghosts = it }, "ชื่อไฟล์/โฟลเดอร์ที่ลบไปแล้วแต่ยังค้างในแอป Files ของระบบ",
+                    "เช่น โฟลเดอร์ที่นำเข้าแล้วลบต้นฉบับ แต่ยังเห็นชื่อในเมนู Downloads – ลบแค่รายการในฐานข้อมูลสื่อของระบบ ไม่แตะไฟล์ที่ยังอยู่")
                 Opt(quit, { quit = it }, "ล็อคและปิดแอปหลังล้าง",
                     "ล้างหน่วยความจำได้หมดจดที่สุด – ระบบคืนหน่วยความจำทั้งหมดของแอป")
             }
         },
         confirmButton = {
             Button(onClick = {
-                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (sys) add("systhumbs"); if (quit) add("quit") })
+                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (sys) add("systhumbs"); if (ghosts) add("ghosts"); if (quit) add("quit") })
             }) { Text("ล้างเลย") }
         },
         dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },
