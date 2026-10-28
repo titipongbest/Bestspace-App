@@ -1,6 +1,10 @@
 package com.bestspace.vault.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -164,32 +168,75 @@ fun UnlockScreen(model: VaultModel) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Header("ใส่รหัสผ่านเพื่อเปิดตู้" + if (needsKey) "  •  🔑 ใช้ไฟล์กุญแจ" else "", model.vaultDir.absolutePath)
+        // หัวแบบกะทัดรัด – ให้ปุ่มทั้งหมดอยู่พอดีจอโดยไม่ต้องเลื่อน
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(28.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("BestSpace", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
+        }
+        Text("v${appVersion(LocalContext.current)}  •  by Northxbar", color = Palette.Muted, fontSize = 11.sp)
+        Text("ใส่รหัสผ่านเพื่อเปิดตู้" + if (needsKey) "  •  🔑 ใช้ไฟล์กุญแจ" else "", color = Palette.Fg, fontSize = 15.sp,
+            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+        Text(model.vaultDir.absolutePath, color = Palette.Muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        VaultShortcuts(model)
         if (model.numpad) PinPad(pw, { pw = it }, onDone = { go() })
         else IncognitoField(pw, { pw = it }, "รหัสผ่าน", Modifier.fillMaxWidth(), password = true, autoFocus = true, onDone = { go() })
-        TextButton(onClick = { pw = ""; model.setNumpadMode(!model.numpad) }) {
+        TextButton(onClick = { pw = ""; model.setNumpadMode(!model.numpad) }, modifier = Modifier.height(36.dp)) {
             Text(if (model.numpad) "รหัสมีตัวอักษร? พิมพ์ด้วยคีย์บอร์ด" else "ใช้ปุ่มตัวเลขในแอป", fontSize = 13.sp)
         }
         val msg = if (waitSec > 0) "ใส่รหัสผิด $fails ครั้ง – รออีก ${fmtWait(waitSec)}" else model.unlockMsg
         msg?.let {
             Text(it, color = if (it.startsWith("✓")) Palette.Ok else if (it.startsWith("ล็อค")) Palette.Muted else Palette.Danger,
-                textAlign = TextAlign.Center, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+                textAlign = TextAlign.Center, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
         Button(onClick = { go() }, enabled = pw.isNotEmpty() && waitSec == 0L && model.busy == null,
-            modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(if (waitSec > 0) "รออีก ${fmtWait(waitSec)}" else "ปลดล็อค")
         }
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(onClick = { model.browseVault() }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("เลือกตู้อื่น…")
+        Spacer(Modifier.height(8.dp))
+        // เลือกตู้ / เลือกไฟล์กุญแจ อยู่แถวเดียวกัน
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { model.browseVault() }, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
+                Text("เลือกตู้อื่น…", maxLines = 1, fontSize = 13.sp)
+            }
+            if (needsKey || model.keyMissing) OutlinedButton(onClick = { model.importKeyfile() }, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Icon(Icons.Filled.Key, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
+                Text("เลือกไฟล์กุญแจ…", maxLines = 1, fontSize = 13.sp)
+            }
         }
-        if (needsKey || model.keyMissing) OutlinedButton(onClick = { model.importKeyfile() }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Filled.Key, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-            Text("เลือกไฟล์กุญแจ… (แฟลชไดรฟ์/คลาวด์/ที่สำรอง)")
+        Text("ผิดได้ ${Lockout.FREE_TRIES} ครั้ง จากนั้นต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 11.sp,
+            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+    }
+}
+
+/** ปุ่มลัดตู้ที่บันทึกไว้: แตะ = สลับไปตู้นั้น (พร้อมไฟล์กุญแจที่เลือกไว้ของตู้นั้น) • กดค้าง = ลบปุ่ม */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VaultShortcuts(model: VaultModel) {
+    val cur = model.vaultDir.absolutePath
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+        model.shortcuts.forEach { (name, path) ->
+            val on = path == cur
+            Box(Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
+                .background(if (on) Palette.Accent else Palette.Panel)
+                .combinedClickable(onClick = { model.useShortcut(path) }, onLongClick = { model.removeShortcut(path) })
+                .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                Text((if (on) "✓ " else "🗄 ") + name, fontSize = 13.sp, color = Palette.Fg, maxLines = 1)
+            }
         }
-        Spacer(Modifier.height(24.dp))
-        Text("ผิดได้ ${Lockout.FREE_TRIES} ครั้ง จากนั้นต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 12.sp)
+        if (model.shortcuts.none { it.second == cur }) {
+            Box(Modifier.height(32.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Palette.Muted, RoundedCornerShape(16.dp))
+                .clickable { model.addShortcut() }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                Text("＋ บันทึกตู้นี้เป็นปุ่มลัด", fontSize = 13.sp, color = Palette.Muted, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -202,7 +249,7 @@ private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit
     LaunchedEffect(Unit) { keyboard?.hide() }     // สลับมาจากโหมดคีย์บอร์ด → ปิดคีย์บอร์ดที่ค้างอยู่
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("รหัสผ่าน", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (show) value else "●".repeat(value.length), color = Palette.Fg, fontSize = 22.sp,
                 letterSpacing = if (show) 2.sp else 4.sp, maxLines = 1, textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f))
@@ -210,13 +257,13 @@ private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit
                 Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "แสดงรหัส", tint = Palette.Muted)
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "✓")
         keys.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { k ->
                     val enabled = when (k) { "⌫", "✓" -> value.isNotEmpty(); else -> true }
-                    Box(Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(12.dp))
+                    Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(12.dp))
                         .background(if (k == "✓") Palette.Accent else Palette.Panel)
                         .combinedClickable(enabled = enabled,
                             onLongClick = { if (k == "⌫") onChange("") },

@@ -460,6 +460,51 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         gate = if (vault.exists()) Gate.UNLOCK else Gate.SETUP
     }
 
+    // ปุ่มลัดตู้ (หน้าปลดล็อค): จำชื่อ → ตำแหน่งตู้ ในที่เก็บส่วนตัวของแอปเหมือนตำแหน่งตู้ปัจจุบัน
+    // ไฟล์กุญแจของแต่ละตู้จำตำแหน่งตามลายนิ้วมือกุญแจอยู่แล้ว (key_<fp>) จึงสลับตามตู้ไปเอง
+    var shortcuts by mutableStateOf(loadShortcuts())
+        private set
+
+    private fun loadShortcuts(): List<Pair<String, String>> = try {
+        val a = org.json.JSONArray(prefs.getString("shortcuts", "[]"))
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { it.getString("name") to it.getString("path") } }
+    } catch (_: Exception) { emptyList() }
+
+    private fun saveShortcuts(l: List<Pair<String, String>>) {
+        shortcuts = l
+        val a = org.json.JSONArray()
+        l.forEach { (n, p) -> a.put(org.json.JSONObject().put("name", n).put("path", p)) }
+        prefs.edit().putString("shortcuts", a.toString()).apply()
+    }
+
+    fun addShortcut() = flow {
+        val path = vaultDir.absolutePath
+        if (shortcuts.any { it.second == path }) return@flow
+        val def = if (path == Storage.defaultVault().absolutePath) "ตู้หลัก"
+            else (if (vaultDir.name == ".bestspace") vaultDir.parentFile?.name else vaultDir.name) ?: "ตู้"
+        val name = show(AskInput("บันทึกปุ่มลัด", "ชื่อปุ่ม", def,
+            hint = "กดปุ่มนี้ที่หน้าใส่รหัสเพื่อสลับมาตู้นี้ (ไฟล์กุญแจที่เลือกไว้ของตู้นี้ใช้ตามไปด้วย)"))?.trim()?.take(24)
+        if (name.isNullOrEmpty()) return@flow
+        saveShortcuts(shortcuts + (name to path))
+    }
+
+    fun removeShortcut(path: String) = flow {
+        val s = shortcuts.firstOrNull { it.second == path } ?: return@flow
+        if (show(AskConfirm("ลบปุ่มลัด", "ลบปุ่มลัด \"${s.first}\"?\n${s.second}\n\n(ลบแค่ปุ่ม ตู้และไฟล์ไม่ถูกลบ)", "ลบปุ่ม")))
+            saveShortcuts(shortcuts.filter { it.second != path })
+    }
+
+    fun useShortcut(path: String) {
+        if (vault.isUnlocked || busy != null || path == vaultDir.absolutePath) return
+        val dir = File(path)
+        if (!File(dir, "vault.json").exists()) {
+            unlockMsg = "ไม่พบตู้ที่ $path\n(ถอดการ์ด / ย้ายหรือลบโฟลเดอร์?) กดค้างที่ปุ่มเพื่อลบปุ่มลัด"
+            return
+        }
+        setVaultDir(dir, true)
+        gate = Gate.UNLOCK
+    }
+
     /** เลือกโฟลเดอร์ .bestspace (หรือโฟลเดอร์ที่มี .bestspace อยู่ข้างใน) – ไม่พบ = ถามสร้างใหม่ที่นั่น */
     fun browseVault() {
         if (vault.isUnlocked) { if (busy != null) return; lockNow("ล็อคแล้ว – เลือกตู้ที่จะเปิด") }
