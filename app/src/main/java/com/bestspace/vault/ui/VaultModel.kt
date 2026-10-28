@@ -218,7 +218,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
     private fun clearThumbs(): List<Bitmap> = synchronized(thumbs) {
+        synchronized(snippets) { snippets.clear() }
         val old = thumbs.values.map { it.bitmap }; thumbs.clear(); thumbBytes = 0; old
+    }
+    /** ข้อความต้นไฟล์ .txt ที่แสดงในช่องแกลเลอรี – ถอดรหัสแค่ส่วนต้นในหน่วยความจำ ไม่เก็บลงดิสก์ ล้างตอนล็อค */
+    private val snippets = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 300
     }
 
     val openDir get() = File(app.cacheDir, "open")
@@ -918,6 +923,46 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun thumbCached(fid: String): Thumb? = synchronized(thumbs) { thumbs[fid] }
+
+    fun snippetCached(fid: String): String? = synchronized(snippets) { snippets[fid] }
+
+    /** อ่านแค่ 1 KB แรกของไฟล์ข้อความ แล้วแปลงเป็นตัวอักษร (เข้ารหัสแบบเดียวกับหน้าแก้ไขข้อความ) */
+    private fun readSnippet(fid: String): String? {
+        val buf = ByteArray(1024)
+        var part: ByteArray? = null
+        try {
+            var got = 0
+            vault.openReader(fid).use { r ->
+                while (got < buf.size) { val n = r.readAt(got.toLong(), buf, got, buf.size - got); if (n <= 0) break; got += n }
+            }
+            var end = got
+            if (got == buf.size) {                         // ตัดกลางตัวอักษร UTF-8 → ถอยไปต้นตัวอักษรนั้น
+                var i = end - 1
+                while (i > 0 && (buf[i].toInt() and 0xC0) == 0x80) i--
+                if ((buf[i].toInt() and 0xC0) == 0xC0) end = i
+            }
+            part = buf.copyOf(end)
+            return TextCodec.decode(part).text.replace("\r\n", "\n").replace('\t', ' ').trimStart().take(600)
+        } catch (_: Throwable) {
+            return null
+        } finally {
+            java.util.Arrays.fill(buf, 0); part?.let { java.util.Arrays.fill(it, 0) }
+        }
+    }
+
+    suspend fun snippet(fid: String): String? {
+        snippetCached(fid)?.let { return it }
+        val gen = lockGen
+        return thumbGate.withPermit {
+            withContext(Dispatchers.IO) {
+                if (gen != lockGen || !vault.isUnlocked) return@withContext null
+                val text = readSnippet(fid) ?: return@withContext null
+                if (gen != lockGen) return@withContext null
+                synchronized(snippets) { snippets[fid] = text }
+                text
+            }
+        }
+    }
     private fun dropThumb(fid: String) { synchronized(thumbs) { thumbs.remove(fid)?.let { thumbBytes -= thumbSize(it) } } }
 
     fun entryOf(fid: String): Item? = synchronized(vault) {

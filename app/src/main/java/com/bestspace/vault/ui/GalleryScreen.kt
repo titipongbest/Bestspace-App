@@ -465,6 +465,22 @@ private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -
                 Text("${item.count}", color = Color.White, fontSize = 11.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
                         .background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+            } else if (t == null && item.text) {
+                // ไฟล์ข้อความ: แสดงข้อความต้นไฟล์เท่าที่ช่องพอใส่ (ถอดรหัสในหน่วยความจำเท่านั้น)
+                val snip by produceState(initialValue = model.snippetCached(item.id), item.id) { value = model.snippet(item.id) }
+                val s = snip
+                if (s.isNullOrBlank()) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(iconFor(item), null, tint = Palette.Muted, modifier = Modifier.size(36.dp))
+                    val ext = Mime.ext(item.name).uppercase().take(5)
+                    if (ext.isNotEmpty()) Text(ext, color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    Text(s, color = Palette.Fg.copy(alpha = 0.85f), fontSize = 9.sp, lineHeight = 11.sp, overflow = TextOverflow.Clip,
+                        modifier = Modifier.fillMaxSize().padding(6.dp))
+                    val ext = Mime.ext(item.name).uppercase().take(5)
+                    if (ext.isNotEmpty()) Text(ext, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                            .background(Color(0xAA000000), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp))
+                }
             } else if (t == null) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(iconFor(item), null, tint = Palette.Muted, modifier = Modifier.size(36.dp))
