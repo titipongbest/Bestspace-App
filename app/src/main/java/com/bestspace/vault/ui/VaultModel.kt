@@ -256,16 +256,25 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     // ตำแหน่งไฟล์กุญแจที่ผู้ใช้เลือก (ลายนิ้วมือ → URI) – เก็บแค่ตำแหน่ง ไม่ใช่ตัวกุญแจ
     private fun keyUriOf(fp: String): Uri? = prefs.getString("key_$fp", null)?.let { Uri.parse(it) }
 
-    /** อ่านไฟล์กุญแจจากตำแหน่งที่จำไว้ทุกครั้งที่ปลดล็อค (คลาวด์ = ต้องเข้าถึงไฟล์ได้ตอนนั้น) */
-    private fun locateKey(fp: String): ByteArray? = keyUriOf(fp)?.let { readKeyUri(it) }
+    /** อ่านไฟล์กุญแจจากตำแหน่งที่จำไว้ทุกครั้งที่ปลดล็อค (คลาวด์ = ต้องเข้าถึงไฟล์ได้ตอนนั้น)
+     *  สิทธิ์ URI ถูกระบบถอนได้ (เช่น ซ่อนแอปด้วยตัวซ่อนแอปของเครื่อง) → ไฟล์ในเครื่อง/แฟลชไดรฟ์ อ่านตรงจากตำแหน่งไฟล์แทน */
+    private fun locateKey(fp: String): ByteArray? =
+        keyUriOf(fp)?.let { readKeyUri(it) }
+            ?: prefs.getString("keypath_$fp", null)?.let { p -> readKeyFile(File(p))?.takeIf { Keyfiles.fp(it) == fp } }
 
     private fun readKeyUri(uri: Uri): ByteArray? = try {
-        app.contentResolver.openInputStream(uri)?.use { s ->
-            val b = ByteArray(65536); var n = 0
-            while (n < b.size) { val r = s.read(b, n, b.size - n); if (r < 0) break; n += r }
-            Keyfiles.parse(String(b, 0, n, Charsets.UTF_8))
-        }
+        app.contentResolver.openInputStream(uri)?.use { readKeyStream(it) }
     } catch (_: Exception) { null }
+
+    private fun readKeyFile(f: File): ByteArray? = try {
+        if (f.isFile) java.io.FileInputStream(f).use { readKeyStream(it) } else null
+    } catch (_: Exception) { null }
+
+    private fun readKeyStream(s: java.io.InputStream): ByteArray? {
+        val b = ByteArray(65536); var n = 0
+        while (n < b.size) { val r = s.read(b, n, b.size - n); if (r < 0) break; n += r }
+        return Keyfiles.parse(String(b, 0, n, Charsets.UTF_8))
+    }
 
     /** ไฟล์ส่งออก/สำรองที่เขียนไม่เสร็จจากงานที่ถูกขัดจังหวะ → เขียนทับ+ลบ (ต้องมีสิทธิ์เข้าถึงไฟล์) */
     private fun cleanupInterrupted() {
@@ -698,7 +707,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         keyUriOf(fp)?.takeIf { it != uri }?.let { old ->       // ปล่อยสิทธิ์ตำแหน่งเดิม
             try { app.contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         }
-        prefs.edit().putString("key_$fp", uri.toString()).apply()
+        // จำตำแหน่งไฟล์จริงไว้ด้วย (ถ้าเป็นไฟล์ในเครื่อง/แฟลชไดรฟ์) – ใช้ต่อได้แม้ระบบถอนสิทธิ์ URI
+        val path = try { Storage.docToFile(app, uri)?.takeIf { it.isFile }?.absolutePath } catch (_: Exception) { null }
+        prefs.edit().putString("key_$fp", uri.toString())
+            .apply { if (path != null) putString("keypath_$fp", path) else remove("keypath_$fp") }.apply()
         keyMissing = false
         unlockMsg = "✓ จำตำแหน่งไฟล์กุญแจแล้ว – จะอ่านจากที่นั่นทุกครั้ง (ไม่คัดลอกมาไว้ในเครื่อง) ใส่รหัสผ่านเพื่อเปิดตู้" +
             (if (local != null) { Crypto.wipe(local); "\n⚠ ยังมีสำเนากุญแจในที่เก็บข้อมูลหลัก (ข้างตู้) – ลบเองถ้าต้องการให้กุญแจอยู่ที่เดียว" } else "")
