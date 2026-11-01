@@ -356,8 +356,11 @@ private fun MainBar(model: VaultModel) {
                     HorizontalDivider()
                     MenuItem("💾 สำรองทั้งตู้ (ยังเข้ารหัส) ไปยังโฟลเดอร์…") { menu = false; model.backupVault() }
                     MenuItem("🔑 เปลี่ยนรหัสผ่านหลัก…") { menu = false; model.changePassword() }
-                    if (model.vault.needsKeyfile()) MenuItem("🔑 สำรองไฟล์กุญแจ…") { menu = false; model.backupKeyfile() }
-                    else MenuItem("🔑 เพิ่มไฟล์กุญแจให้ตู้นี้ (กันเดารหัสออฟไลน์)…") { menu = false; model.addKeyfile() }
+                    if (!model.fakeSession) {
+                        if (model.vault.needsKeyfile()) MenuItem("🔑 สำรองไฟล์กุญแจ…") { menu = false; model.backupKeyfile() }
+                        else MenuItem("🔑 เพิ่มไฟล์กุญแจให้ตู้นี้ (กันเดารหัสออฟไลน์)…") { menu = false; model.addKeyfile() }
+                        MenuItem("🎭 ตู้หลอก…") { menu = false; model.fakeVaultMenu() }
+                    }
                     MenuItem("🧹 ล้างแคชและร่องรอย…") { menu = false; model.clearCache() }
                     MenuItem("📂 เลือกตู้อื่น…") { menu = false; model.browseVault() }
                     HorizontalDivider()

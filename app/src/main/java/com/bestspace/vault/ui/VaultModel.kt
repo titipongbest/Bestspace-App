@@ -167,6 +167,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var unlockMsg by mutableStateOf<String?>(null)
     var waitUntil by mutableLongStateOf(0L)
     var keyMissing by mutableStateOf(false)
+    /** กำลังเปิด "ตู้หลอก" อยู่ (เปิดด้วยรหัสตู้หลอก) – หน้าตาเหมือนตู้จริงทุกอย่าง */
+    var fakeSession by mutableStateOf(false)
+        private set
 
     // แกลเลอรี
     var folder by mutableStateOf<String?>(null)
@@ -412,6 +415,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         lockGen++
         try { vault.sessionRelease() } catch (_: Exception) {}
         vault.lock()
+        if (fakeSession) { fakeSession = false; vault = newVault(vaultDir) }     // กลับไปที่ตู้ที่เลือกไว้
         Thread { wipeTemp() }.start()
         clearClipboard(false)
         viewer = null; fullscreen = false
@@ -456,6 +460,53 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() else cm.setPrimaryClip(ClipData.newPlainText("", ""))
         } catch (_: Exception) {}
         clipOurs = false
+    }
+
+    // ================================================================== ตู้หลอก
+    /** ตู้หลอก: ตู้จริงอีกใบในพื้นที่ส่วนตัวของแอป (แอปอื่นเข้าไม่ถึง • หายไปเมื่อถอนการติดตั้งแอป)
+     *  เปิดได้จากหน้าใส่รหัสของทุกตู้ ด้วยรหัสตู้หลอก */
+    private val fakeDir get() = File(app.filesDir, "fake/.bestspace")
+    fun fakeExists() = File(fakeDir, "vault.json").exists()
+
+    private fun openFake(pw: String): Vault? {
+        if (!fakeExists()) return null
+        val f = newVault(fakeDir)
+        return try { f.unlock(pw); f } catch (_: Exception) { null }
+    }
+
+    private fun wipeFake() {
+        val d = File(app.filesDir, "fake")
+        d.walkBottomUp().forEach { f -> if (f.isFile) Vault.secureDelete(f) else f.delete() }
+    }
+
+    fun fakeVaultMenu() = flow {
+        if (fakeSession || !vault.isUnlocked) return@flow
+        val intro = "ตู้หลอกเป็นพื้นที่แยกต่างหาก เปิดได้จากหน้าใส่รหัสของทุกตู้ ด้วย \"รหัสตู้หลอก\"\n\n" +
+            "• หน้าตาและการใช้งานเหมือนตู้จริง เพิ่ม/เปิด/ลบไฟล์ได้จริง (เข้ารหัสเหมือนกัน)\n" +
+            "• เก็บในพื้นที่ส่วนตัวของแอป แอปอื่นเข้าไม่ถึง และจะหายไปเมื่อถอนการติดตั้งแอป\n" +
+            "• ใช้ตอนถูกบังคับให้เปิดตู้ – ใส่รหัสตู้หลอกแทนรหัสจริง"
+        if (fakeExists()) {
+            val c = show(AskChoice("🎭 ตู้หลอก", "$intro\n\nมีตู้หลอกอยู่แล้ว", "ตั้งรหัสใหม่ (ล้างข้อมูลตู้หลอกเดิม)", "ลบตู้หลอก"))
+                ?: return@flow
+            if (!c) {
+                if (!show(AskConfirm("ลบตู้หลอก", "ลบตู้หลอกและไฟล์ทั้งหมดในตู้หลอก (เขียนทับก่อนลบ)?", "ลบ", danger = true))) return@flow
+                task("กำลังลบตู้หลอก…") { wipeFake() }
+                notice = "ลบตู้หลอกแล้ว"
+                return@flow
+            }
+        } else if (!show(AskConfirm("🎭 ตู้หลอก", intro, "ตั้งรหัสตู้หลอก"))) return@flow
+        val pw = askNewPassword("รหัสตู้หลอก", "รหัสตู้หลอก (ต้องไม่ใช่รหัสจริง)") ?: return@flow
+        val same = task("กำลังตรวจรหัส…", true) {
+            val v = newVault(vaultDir)
+            try { v.unlock(pw); true } catch (_: Exception) { false } finally { v.lock() }
+        }
+        if (same) { show(AskInfo("รหัสตู้หลอก", "รหัสนี้เป็นรหัสของตู้นี้ – ตั้งรหัสตู้หลอกให้ต่างจากรหัสจริง")); return@flow }
+        task("กำลังสร้างตู้หลอก…", true) { r ->
+            wipeFake()
+            newVault(fakeDir).also { it.create(pw, false) { p -> r.frac(p) } }.lock()
+        }
+        show(AskInfo("🎭 ตู้หลอก", "ตั้งรหัสตู้หลอกแล้ว\n\nล็อคแล้วใส่รหัสตู้หลอกที่หน้าใส่รหัส (ตู้ไหนก็ได้) จะเข้าตู้หลอก\n" +
+            "ถ้าตู้ที่เลือกอยู่ใช้รหัสเดียวกัน จะเปิดตู้จริงก่อน"))
     }
 
     // ================================================================== ตำแหน่งตู้
@@ -567,10 +618,13 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val lo = lockout()
         if (lo.waitLeft() > 0 || busy != null) { pw.fill('\u0000'); refreshWait(); return@flow }
         unlockMsg = null
+        var fake: Vault? = null
         val res = try {
             task("กำลังปลดล็อค…", true) { r ->
+                // รหัสไม่ใช่ของตู้ที่เลือก (หรือไม่มีไฟล์กุญแจ) → ลองเป็นรหัสตู้หลอก
                 try { vault.unlock(String(pw)) { r.frac(it) }; "ok" }
-                catch (e: WrongPassword) { "wrong" }
+                catch (e: WrongPassword) { fake = openFake(String(pw)); if (fake != null) "fake" else "wrong" }
+                catch (e: KeyfileMissing) { fake = openFake(String(pw)); if (fake != null) "fake" else throw e }
             }
         } catch (e: KeyfileMissing) {
             keyMissing = true
@@ -588,6 +642,13 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 hint = "\n(พบ vault.json อีกฉบับจากโปรแกรมซิงก์ – ถ้าเพิ่งเปลี่ยนรหัสจากเครื่องอื่น รอให้ซิงก์เสร็จ หรือใช้รหัสเดิม)"
             unlockMsg = if (lo.waitLeft() > 0) null
             else "รหัสผ่านไม่ถูกต้อง" + (if (leftFree in 1 until Lockout.FREE_TRIES) " (เหลืออีก $leftFree ครั้งก่อนต้องรอ)" else "") + hint
+            return@flow
+        }
+        fake?.let { f ->
+            // ตู้หลอก: ไม่ล้างตัวนับรหัสผิดของตู้จริง (เจ้าของยังเห็นว่ามีคนพยายามเปิด)
+            vault = f; fakeSession = true
+            f.sessionTouch(true)
+            enterMain()
             return@flow
         }
         val report = task("ตรวจไฟล์ขัดแย้งจากคลาวด์…") { try { vault.mergeConflicts() } catch (e: Exception) { null } }
@@ -1643,6 +1704,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun securityInfo() = flow {
+        val vault = if (fakeSession) newVault(vaultDir) else this.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
         show(AskInfo("ความปลอดภัย",
             "BestSpace v${appVersion(app)}  •  by Northxbar\n\n" +
             "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: ${if (vault.needsKeyfile()) (vault.keyfilePath()?.path ?: vault.keyfileFp()?.let { keyUriOf(it) }?.let { "ตำแหน่งที่เลือกไว้: ${Uri.decode(it.lastPathSegment ?: "")}" } ?: "ไม่พบ!") else "ไม่ได้ใช้"}\n\n" +
