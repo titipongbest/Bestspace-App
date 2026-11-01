@@ -1704,7 +1704,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun securityInfo() = flow {
-        val vault = if (fakeSession) newVault(vaultDir) else this.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
+        val vault = if (fakeSession) newVault(vaultDir) else this@VaultModel.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
         show(AskInfo("ความปลอดภัย",
             "BestSpace v${appVersion(app)}  •  by Northxbar\n\n" +
             "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: ${if (vault.needsKeyfile()) (vault.keyfilePath()?.path ?: vault.keyfileFp()?.let { keyUriOf(it) }?.let { "ตำแหน่งที่เลือกไว้: ${Uri.decode(it.lastPathSegment ?: "")}" } ?: "ไม่พบ!") else "ไม่ได้ใช้"}\n\n" +
