@@ -346,7 +346,6 @@ private fun MainBar(model: VaultModel) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู") }
                 DropdownMenu(menu, { menu = false }) {
-                    MenuItem("⇣ นำเข้าไฟล์ .bsx…") { menu = false; model.importBsx() }
                     Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("ขนาดภาพย่อ", Modifier.weight(1f))
                         TextButton(onClick = { model.setCols(model.columns + 1) }, enabled = model.columns < 6) { Text("−") }
