@@ -74,6 +74,7 @@ class RealUseTest {
             .filter { it.isFile && it.name != ".database_uuid" }.map { it.absolutePath }.toSet()
 
         @BeforeClass @JvmStatic fun prepare() {
+            VaultModel.restartOnLock = false      // ตรวจต่อในโปรเซสเดิมหลังล็อค (ปกติแอปจะปิดแล้วเปิดใหม่)
             val pkg = ins.targetContext.packageName
             sh("appops set $pkg MANAGE_EXTERNAL_STORAGE allow")
             sh("pm grant $pkg android.permission.POST_NOTIFICATIONS")
@@ -315,6 +316,7 @@ class RealUseTest {
         waitFor("ล็อค", 30_000) { model.gate == Gate.UNLOCK && model.busy == null }
         pause(1500)
         check("ล็อคแล้วกลับไปหน้าโน้ต (หน้าพราง)", main { model.decoy })
+        check("ล็อคแล้วสั่งปิดแอป + เปิดใหม่ (ล้างหน่วยความจำ)", main { model.restarts } > 0)
         val clipAfter = main { cm.hasPrimaryClip() && (cm.primaryClip?.getItemAt(0)?.text?.length ?: 0) > 0 }
         check("ล็อคแล้วคลิปบอร์ดถูกล้าง", !clipAfter)
         val tmpLeft = listOf(main { model.openDir }, main { model.shareDir }).flatMap { d -> d.walkTopDown().filter { it.isFile }.toList() }

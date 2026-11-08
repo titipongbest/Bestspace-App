@@ -1,8 +1,7 @@
 name: Emulator test
 
+# รันเฉพาะเมื่อสั่งเอง: แท็บ Actions → Emulator test → Run workflow
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

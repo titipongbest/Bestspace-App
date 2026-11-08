@@ -123,6 +123,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val KINDS = listOf("all" to "ทั้งหมด", "image" to "รูปภาพ", "video" to "วิดีโอ", "doc" to "เอกสาร", "other" to "อื่นๆ")
         val SORTS = listOf("ใหม่สุด", "เก่าสุด", "ชื่อ A–Z", "ขนาดใหญ่สุด", "กำหนดเอง (กดค้างแล้วลาก)")
         const val SORT_CUSTOM = 4
+        /** ล็อค = ปิดโปรเซสแล้วเปิดแอปใหม่ (ล้างหน่วยความจำทั้งหมด) – ชุดทดสอบปิดไว้เพื่อตรวจต่อในโปรเซสเดิม */
+        @Volatile var restartOnLock = true
 
         /** เรียงไฟล์ตามโหมด – กำหนดเอง: ไฟล์ที่ยังไม่เคยจัด (เช่น เพิ่งเพิ่ม) อยู่บนสุดแบบใหม่สุดก่อน แล้วตามลำดับที่จัดไว้ */
         fun sortFiles(files: MutableList<Item>, mode: Int) {
@@ -181,6 +183,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var player: ExoPlayer? = null
     var bridge: Bridge? = null
     @Volatile var suppressLock = false
+    /** หน้าจอแอปแสดงอยู่ (onStart..onStop) – ล็อคตอนอยู่หน้าจอ = เปิดใหม่ทันที, อยู่เบื้องหลัง = ปิดเฉยๆ */
+    @Volatile var visible = false
+    /** จำนวนครั้งที่สั่งเปิดโปรเซสใหม่ (ใช้ตรวจในชุดทดสอบ) */
+    @Volatile var restarts = 0
     @Volatile var lastTouch = System.currentTimeMillis()
     var clipOurs = false
 
@@ -344,6 +350,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun lockNow(reason: String?) {
+        val wasUnlocked = vault.isUnlocked
         textAutosave()
         releasePlayer()
         flowJob.cancel()
@@ -354,8 +361,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         lockGen++
         try { vault.sessionRelease() } catch (_: Exception) {}
         vault.lock()
-        Thread { wipeTemp() }.start()
         clearClipboard(false)
+        Thread {
+            wipeTemp()
+            // ล็อคแล้วปิดโปรเซสนี้ + เปิดใหม่: เศษข้อมูลที่ระบบ/ไลบรารีปล่อยไว้ในหน่วยความจำหายไปทั้งหมด
+            if (wasUnlocked) Handler(Looper.getMainLooper()).postDelayed({ restartProcess(reason) }, 250)
+        }.start()
         viewer = null; fullscreen = false
         selected.clear(); folder = null; query = ""; searchOpen = false
         listing = Listing()
@@ -371,6 +382,23 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         unlockMsg = reason
         refreshWait()
         System.gc()
+    }
+
+    private fun restartProcess(reason: String?) {
+        if (busy != null || vault.isUnlocked) return              // ปลดล็อคใหม่ไปแล้ว/มีงาน → ไม่ปิด
+        restarts++
+        if (!restartOnLock) return
+        val act = bridge as? android.app.Activity
+        if (visible && act != null && !act.isFinishing) {
+            try {
+                act.startActivity(Intent(act, RestartActivity::class.java)
+                    .putExtra(RestartActivity.EXTRA_PID, android.os.Process.myPid())
+                    .putExtra(RestartActivity.EXTRA_MSG, reason)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (_: Exception) {}
+        }
+        // อยู่เบื้องหลัง: ปิดเฉยๆ – กลับเข้าแอปเมื่อไรก็เริ่มใหม่ที่หน้าโน้ต
+        Runtime.getRuntime().exit(0)
     }
 
     private fun textAutosave() {
@@ -404,7 +432,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private fun setVaultDir(dir: File, save: Boolean) {
         vaultDir = dir
         vault = newVault(dir)
-        if (save) prefs.edit().putString("vault", dir.absolutePath).apply()
+        if (save) prefs.edit().putString("vault", dir.absolutePath).commit()
         keyMissing = false
         unlockMsg = null
         refreshWait()
@@ -440,7 +468,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             found = target
         }
         setVaultDir(found, false)
-        if (vault.exists()) { prefs.edit().putString("vault", found.absolutePath).apply(); gate = Gate.UNLOCK } else gate = Gate.SETUP
+        if (vault.exists()) { prefs.edit().putString("vault", found.absolutePath).commit(); gate = Gate.UNLOCK } else gate = Gate.SETUP
     }
 
     // ================================================================== สร้าง / ปลดล็อค
@@ -448,7 +476,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val newKey = try {
             task("กำลังสร้างตู้…", true) { r -> vault.create(String(pw), useKey) { r.frac(it) } }
         } finally { pw.fill('\u0000') }
-        prefs.edit().putString("vault", vaultDir.absolutePath).apply()
+        prefs.edit().putString("vault", vaultDir.absolutePath).commit()
         lockout().succeeded()
         vault.sessionTouch(true)
         enterMain()
@@ -711,8 +739,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    fun setSortMode(i: Int) { sort = i; prefs.edit().putInt("sort", i).apply(); refresh() }
-    fun setCols(n: Int) { columns = n.coerceIn(2, 6); prefs.edit().putInt("columns", columns).apply() }
+    fun setSortMode(i: Int) { sort = i; prefs.edit().putInt("sort", i).commit(); refresh() }
+    fun setCols(n: Int) { columns = n.coerceIn(2, 6); prefs.edit().putInt("columns", columns).commit() }
 
     /** ลากเรียงไฟล์เสร็จ: visible = ไฟล์ที่เห็นอยู่ (ตามแท็บกรอง) ในลำดับใหม่
      *  ไฟล์ที่ซ่อนอยู่ (แท็บกรองอื่น) คงตำแหน่งเดิม → บันทึกลำดับของทั้งโฟลเดอร์ แล้วสลับไปโหมด "กำหนดเอง" */

@@ -50,6 +50,16 @@
             </intent-filter>
         </activity>
 
+        <!-- ล็อค = ปิดแอปแล้วเปิดใหม่ (โปรเซสแยก ไม่มีหน้าจอให้เห็น) -->
+        <activity
+            android:name=".ui.RestartActivity"
+            android:process=":restart"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".ui.JobService"
             android:exported="false"
