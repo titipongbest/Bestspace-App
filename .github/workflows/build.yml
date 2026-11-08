@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write          # วาง APK ไว้ใน Releases (ไม่กินโควตา artifact)
 
 jobs:
   build:
@@ -74,7 +74,19 @@ jobs:
           if grep -qE "android.permission.(INTERNET|ACCESS_NETWORK_STATE)" perms.txt; then echo "::error::APK มีสิทธิ์เครือข่าย"; exit 1; fi
           echo "::notice title=APK permissions::$(grep -o 'name=.[A-Za-z0-9_.]*' perms.txt | sed 's/name=.//' | tr '\n' ' ')"
 
+      - name: Publish APK to Releases (apk-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --prerelease --title "APK ล่าสุด" --notes "APK จาก build ล่าสุดของ main (แทนที่ทุกครั้ง)"
+          gh release upload apk-latest out/*.apk --clobber
+          for a in $(gh release view apk-latest --json assets --jq '.assets[].name'); do
+            [ "$a" = "$(basename out/*.apk)" ] || gh release delete-asset apk-latest "$a" -y
+          done
+          echo "::notice title=APK::ดาวน์โหลดได้ที่ Releases → apk-latest → $(basename out/*.apk)"
+
       - uses: actions/upload-artifact@v4
+        continue-on-error: true      # โควตาเต็มก็ยังได้ APK จาก Releases
         with:
           name: BestSpace-apk
           path: out/*.apk
