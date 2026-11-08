@@ -46,6 +46,7 @@ grep -v "/BSExport/" $OUT/grep.txt > $OUT/leaks.txt
 
 [ -s $OUT/leaks.txt ] && echo "::error title=leak::พบข้อมูลลับนอกตู้ $(wc -l < $OUT/leaks.txt) ไฟล์"
 LC=$(grep -F "$M" $OUT/logcat.txt | grep -v "TestRunner\|MonitoringInstr" | cut -c1-220 | head -12)
+note "logcat: ข้อผิดพลาดของแอป" "$(grep -E " E (AndroidRuntime|ExoPlayer|MediaCodec|ExoPlayerImpl|Compose|bestspace)|FATAL|PlaybackException" $OUT/logcat.txt | cut -c1-200 | head -25)"
 adb shell "find /data/media/0 -type f 2>/dev/null" | sort > $OUT/files-after.txt
 note "ข้อมูลหลงเหลือ" "== หน่วยความจำของแอปตอนล็อค
 $(cat $OUT/memscan.txt)

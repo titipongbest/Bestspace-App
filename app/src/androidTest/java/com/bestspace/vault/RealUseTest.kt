@@ -123,6 +123,23 @@ class RealUseTest {
 
     private fun pause(ms: Long) = Thread.sleep(ms)
 
+    /** แตะค้างที่จุด (x,y) นาน ms มิลลิวินาทีพอดี (ส่งสัญญาณนิ้วกด/ยกเหมือนนิ้วจริง) */
+    private fun hold(x: Int, y: Int, ms: Long) {
+        val t0 = android.os.SystemClock.uptimeMillis()
+        fun ev(a: Int, t: Long) = android.view.MotionEvent.obtain(t0, t, a, x.toFloat(), y.toFloat(), 0).apply {
+            source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        }
+        ins.uiAutomation.injectInputEvent(ev(android.view.MotionEvent.ACTION_DOWN, t0), true)
+        Thread.sleep(ms)
+        ins.uiAutomation.injectInputEvent(ev(android.view.MotionEvent.ACTION_UP, android.os.SystemClock.uptimeMillis()), true)
+    }
+
+    /** ข้อความบนหน้าจอตอนนี้ (ไว้ดูว่าหน้าไหนเปิดอยู่) */
+    private fun screen(): String = try {
+        val o = java.io.ByteArrayOutputStream(); dev.dumpWindowHierarchy(o)
+        Regex("(?:text|content-desc)=\"([^\"]+)\"").findAll(o.toString()).map { it.groupValues[1] }.distinct().take(25).joinToString(" | ")
+    } catch (e: Exception) { "?" }
+
     private fun waitFor(label: String, ms: Long = 60_000, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
@@ -206,11 +223,11 @@ class RealUseTest {
         val dlg = dev.wait(Until.hasObject(By.text("โน้ตใหม่")), 5_000) == true
         check("แตะ + สั้นๆ = หน้าต่างเพิ่มโน้ต (ไม่เข้าตู้)", dlg && main { model.decoy })
         dev.findObject(By.text("ยกเลิก"))?.click(); pause(600)
-        dev.swipe(c.x, c.y, c.x, c.y, 300)                  // กดค้าง ~1.5 วิ แล้วปล่อย
+        hold(c.x, c.y, 1500)                                 // กดค้าง 1.5 วิ แล้วปล่อย
         pause(800)
         check("กดค้างไม่ถึง 3 วิ ยังไม่เข้าตู้", main { model.decoy })
         dev.findObject(By.text("ยกเลิก"))?.click(); pause(600)
-        dev.swipe(c.x, c.y, c.x, c.y, 760)                  // กดค้าง ~3.8 วิ
+        hold(c.x, c.y, 3500)                                 // กดค้าง 3.5 วิ
         waitFor("เข้าหน้าตู้", 8_000) { !model.decoy }
         check("กด + ค้าง 3 วิ = เข้าหน้าตู้", !main { model.decoy }, "gate=${main { model.gate }}")
         check("ยังไม่มีตู้ → หน้าสร้างตู้", main { model.gate } == Gate.SETUP, "gate=${main { model.gate }}")
@@ -244,11 +261,13 @@ class RealUseTest {
         val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
         main { model.openViewer(fImg) }; pause(2000); main { model.closeViewer() }; idle()
         main { model.openViewer(fVid) }; pause(3500)
+        out.add("NOTE หน้าดูวิดีโอ: viewer=${main { model.viewer?.let { "${it.start}/${it.ids.size}" } }} gate=${main { model.gate }} จอ: ${screen()}")
         check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
         main { model.closeViewer() }; idle()
 
         // ---------------- 5) แก้ข้อความ + คัดลอก
         main { model.openViewer(fTxt) }
+        pause(1500); out.add("NOTE หน้าข้อความ: viewer=${main { model.viewer?.let { "${it.start}/${it.ids.size}" } }} จอ: ${screen()}")
         waitFor("เปิดข้อความ", 20_000) { model.textSession != null }
         pause(800)
         val ed = findEdit()
