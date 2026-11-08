@@ -296,8 +296,8 @@ class RealUseTest {
 
         // ---------------- 12) ตรวจความถูกต้อง (หลังเก็บหน่วยความจำแล้ว – ตอนนี้ตัวทดสอบถึงจะถอดรหัสอ่านเอง)
         val v = Vault(root, sd).also { it.unlock(pw) }
-        val mk = Vault::class.java.getDeclaredField("master").also { it.isAccessible = true }.get(v) as ByteArray
-        File(dir, "keys.txt").writeText(Crypto.hex(mk))
+        val master = Vault::class.java.getDeclaredField("master").also { it.isAccessible = true }.get(v) as ByteArray
+        File(dir, "keys.txt").writeText(Crypto.hex(master))
         fun h(fid: String) = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(v.readBytes(fid)))
         check("รูปในตู้ตรงต้นฉบับทุกไบต์", h(fImg) == args.getString("hImg"))
         check("วิดีโอในตู้ตรงต้นฉบับทุกไบต์", h(fVid) == args.getString("hVid"))

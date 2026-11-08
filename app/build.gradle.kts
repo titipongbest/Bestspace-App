@@ -24,10 +24,20 @@ android {
     signingConfigs {
         if (hasReleaseKey) {
             create("release") {
+                val storePw = System.getenv("KEYSTORE_PASSWORD")
                 storeFile = ksFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS") ?: "bestspace"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD")
+                storePassword = storePw
+                // ไม่ได้ตั้ง KEY_ALIAS (หรือว่าง) → ใช้ alias แรกในไฟล์กุญแจเอง
+                keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: run {
+                    val types = listOf("PKCS12", "JKS")
+                    types.firstNotNullOfOrNull { t ->
+                        try {
+                            java.security.KeyStore.getInstance(t).apply { ksFile.inputStream().use { load(it, storePw.toCharArray()) } }
+                                .aliases().toList().firstOrNull()
+                        } catch (e: Exception) { null }
+                    } ?: "bestspace"
+                }
+                keyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: storePw
             }
         }
     }
