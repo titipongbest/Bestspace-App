@@ -120,11 +120,20 @@ class RealUseTest {
         @Suppress("UNCHECKED_CAST") return r as T
     }
 
+    /** รอตามเวลาจริง พร้อมเดินเฟรมของ Compose (ในชุดทดสอบ หน้าจอวาดใหม่เฉพาะตอนเดินนาฬิกาเท่านั้น) */
+    private fun pause(ms: Long) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            try { compose.mainClock.advanceTimeByFrame() } catch (_: Throwable) {}
+            Thread.sleep(16)
+        }
+    }
+
     private fun waitFor(label: String, ms: Long = 60_000, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
             if (main(cond)) return true
-            Thread.sleep(100)
+            pause(100)
         }
         out.add("FAIL รอไม่สำเร็จ: $label (busy=${main { model.busy }} ask=${main { model.ask?.javaClass?.simpleName }} error=${main { model.error }})")
         return false
@@ -223,7 +232,7 @@ class RealUseTest {
         intending(hasAction(Intent.ACTION_OPEN_DOCUMENT))
             .respondWith(pickResult(docUri("Download/$img"), docUri("Download/$vid"), docUri("Download/$txt")))
         main { model.addFiles() }
-        Thread.sleep(500); idle()
+        pause(500); idle()
         val n = main { synchronized(model.vault) { model.vault.files().size } }
         check("นำเข้าครบ 3 ไฟล์", n == 3, "ได้ $n")
         val gone = listOf(img, vid, txt).filter { File(sd, "Download/$it").exists() }
@@ -237,43 +246,43 @@ class RealUseTest {
 
         // ---------------- 4) ดูรูป / เล่นวิดีโอ
         if (n < 3) return
-        Thread.sleep(2500)          // แกลเลอรีสร้างภาพย่อ
+        pause(2500)          // แกลเลอรีสร้างภาพย่อ
         val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
-        main { model.openViewer(fImg) }; Thread.sleep(2000); main { model.closeViewer() }; idle()
-        main { model.openViewer(fVid) }; Thread.sleep(3500)
+        main { model.openViewer(fImg) }; pause(2000); main { model.closeViewer() }; idle()
+        main { model.openViewer(fVid) }; pause(3500)
         check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
         main { model.closeViewer() }; idle()
 
         // ---------------- 5) แก้ข้อความ + คัดลอก
         main { model.openViewer(fTxt) }
         waitFor("เปิดข้อความ", 20_000) { model.textSession != null }
-        Thread.sleep(800)
+        pause(800)
         val ed = findEdit()
         check("เปิดไฟล์ข้อความในแอปได้", ed != null)
         if (ed != null) {
             main { ed.append("\nEDIT${M}E") }
-            Thread.sleep(300)
+            pause(300)
             check("บันทึกข้อความที่แก้", main { model.saveText(model.textSession!!, true) })
             idle()
             main { ed.setSelection(0, ed.text.indexOf('\n').coerceAtLeast(1)); ed.onTextContextMenuItem(android.R.id.copy) }
-            Thread.sleep(300)
+            pause(300)
         }
         main { model.closeViewer() }; idle()
 
         // ---------------- 6) ข้อความใหม่
         main { model.newText() }
         waitFor("ข้อความใหม่", 20_000) { model.textSession != null }
-        Thread.sleep(800)
-        findEdit()?.let { e -> main { e.append("NEW${M}W") }; Thread.sleep(300); main { model.saveText(model.textSession!!, true) } }
+        pause(800)
+        findEdit()?.let { e -> main { e.append("NEW${M}W") }; pause(300); main { model.saveText(model.textSession!!, true) } }
         idle(); main { model.closeViewer() }; idle()
 
         // ---------------- 7) ส่งออกรูป (ตั้งใจ) / 8) แชร์ .bsx / 9) เปิดด้วยแอปอื่น
         intending(hasAction(Intent.ACTION_OPEN_DOCUMENT_TREE)).respondWith(pickResult(treeUri("BSExport")))
-        main { model.exportItems(listOf(fImg)) }; Thread.sleep(500); idle()
+        main { model.exportItems(listOf(fImg)) }; pause(500); idle()
         intending(hasAction(Intent.ACTION_OPEN_DOCUMENT_TREE)).respondWith(pickResult(treeUri("BSShare")))
-        main { model.shareItems(listOf(fVid)) }; Thread.sleep(500); idle()
+        main { model.shareItems(listOf(fVid)) }; pause(500); idle()
         intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
-        main { model.openExternal(fTxt) }; Thread.sleep(500); idle()
+        main { model.openExternal(fTxt) }; pause(500); idle()
         val openDir = main { model.openDir }
         check("เปิดด้วยแอปอื่น: ถอดรหัสชั่วคราวในแคชของแอป", openDir.walkTopDown().any { it.isFile })
 
@@ -283,7 +292,7 @@ class RealUseTest {
         check("คัดลอกข้อความได้ระหว่างปลดล็อค", clipBefore.contains("CONTENT${M}T"))
         main { model.requestLock("ล็อคแล้ว") }
         waitFor("ล็อค", 30_000) { model.gate == Gate.UNLOCK && model.busy == null }
-        Thread.sleep(1500)
+        pause(1500)
         check("ล็อคแล้วกลับไปหน้าโน้ต (หน้าพราง)", main { model.decoy })
         val clipAfter = main { cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "" }
         check("ล็อคแล้วคลิปบอร์ดถูกล้าง", !clipAfter.contains(M), clipAfter.take(40))
@@ -294,7 +303,7 @@ class RealUseTest {
         check("ล็อคแล้ว master key ไม่อยู่ในตู้ที่แอปถือ", !main { model.vault.isUnlocked })
 
         // ---------------- 11) เก็บหน่วยความจำของโปรเซสตอนล็อค (CI ไล่หาข้อมูลลับ/กุญแจ)
-        repeat(3) { Runtime.getRuntime().gc(); System.runFinalization(); Thread.sleep(300) }
+        repeat(3) { Runtime.getRuntime().gc(); System.runFinalization(); pause(300) }
         // ไฟล์ส่วนตัวของแอป (prefs, โน้ตหน้าพราง, journal, แคช …) ต้องไม่มีชื่อ/เนื้อหาลับ
         val data = ins.targetContext.dataDir
         val mk = M.toByteArray(); val mk16 = M.toByteArray(Charsets.UTF_16LE)
