@@ -3,10 +3,12 @@
 set -uo pipefail
 OUT=ci-out; source $OUT/vars.sh
 note() { local t="$1"; shift; local m; m=$(printf '%s' "$*" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g'); echo "::notice title=$t::$m"; }
-adb wait-for-device; adb root >/dev/null 2>&1; sleep 4; adb wait-for-device
+adb wait-for-device
+# ส่งไฟล์ลับเข้าเครื่องในฐานะผู้ใช้ปกติ (ผ่านระบบไฟล์ของ /sdcard เหมือนไฟล์จริง) ก่อนเปลี่ยนเป็น root
+for f in $OUT/src/*; do adb push "$f" /sdcard/Download/ >/dev/null; done
+adb root >/dev/null 2>&1; sleep 4; adb wait-for-device
 adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
-for f in $OUT/src/*; do adb push "$f" /sdcard/Download/ >/dev/null; done
 adb shell "find /data/media/0 -type f 2>/dev/null" | sort > $OUT/files-before.txt
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk

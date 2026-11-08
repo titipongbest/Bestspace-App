@@ -194,7 +194,7 @@ class RealUseTest {
         val early = main { model.decoy }
         compose.mainClock.advanceTimeBy(1900); compose.waitForIdle()
         if (main { model.decoy }) runCatching { compose.waitUntil(8_000) { !model.decoy } }
-        fab.performTouchInput { up() }
+        runCatching { fab.performTouchInput { up() } }        // เข้าตู้แล้ว ปุ่มหายไปก่อนยกนิ้ว = ปกติ
         compose.waitForIdle()
         check("กดค้างไม่ถึง 3 วิ ยังไม่เข้าตู้", early)
         check("กด + ค้าง 3 วิ = เข้าหน้าตู้", !main { model.decoy }, "gate=${main { model.gate }}")

@@ -78,4 +78,5 @@ jobs:
         with:
           name: BestSpace-apk
           path: out/*.apk
+          retention-days: 7          # เก็บ 7 วัน – กันที่เก็บ artifact ของบัญชีเต็ม
           retention-days: 14
