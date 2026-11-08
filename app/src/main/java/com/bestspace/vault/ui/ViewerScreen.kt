@@ -108,7 +108,8 @@ fun ViewerScreen(model: VaultModel, v: ViewerState) {
     if (v.ids.isEmpty()) return
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(initialPage = v.start.coerceIn(0, v.ids.size - 1)) { v.ids.size }
-    LaunchedEffect(v.keys) { if (v.start in v.ids.indices && pager.currentPage != v.start) pager.scrollToPage(v.start) }
+    // เปิดไฟล์อื่นขณะหน้าดูยังเปิดอยู่ (start เปลี่ยน) → เลื่อนไปไฟล์นั้นเสมอ
+    LaunchedEffect(v.keys, v.start) { if (v.start in v.ids.indices && pager.currentPage != v.start) pager.scrollToPage(v.start) }
     var chrome by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     val page = pager.currentPage.coerceIn(0, v.ids.size - 1)

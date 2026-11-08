@@ -259,11 +259,11 @@ class RealUseTest {
         if (n < 3) return
         pause(2500)          // แกลเลอรีสร้างภาพย่อ
         val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
-        main { model.openViewer(fImg) }; pause(2000); main { model.closeViewer() }; idle()
+        main { model.openViewer(fImg) }; pause(2000); main { model.closeViewer() }; idle(); pause(500)
         main { model.openViewer(fVid) }; pause(3500)
         out.add("NOTE หน้าดูวิดีโอ: viewer=${main { model.viewer?.let { "${it.start}/${it.ids.size}" } }} gate=${main { model.gate }} จอ: ${screen()}")
         check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
-        main { model.closeViewer() }; idle()
+        main { model.closeViewer() }; idle(); pause(500)
 
         // ---------------- 5) แก้ข้อความ + คัดลอก
         main { model.openViewer(fTxt) }
@@ -280,14 +280,14 @@ class RealUseTest {
             main { ed.setSelection(0, ed.text.indexOf('\n').coerceAtLeast(1)); ed.onTextContextMenuItem(android.R.id.copy) }
             pause(300)
         }
-        main { model.closeViewer() }; idle()
+        main { model.closeViewer() }; idle(); pause(500)
 
         // ---------------- 6) ข้อความใหม่
         main { model.newText() }
         waitFor("ข้อความใหม่", 20_000) { model.textSession != null }
         pause(800)
         findEdit()?.let { e -> main { e.append("NEW${M}W") }; pause(300); main { model.saveText(model.textSession!!, true) } }
-        idle(); main { model.closeViewer() }; idle()
+        idle(); main { model.closeViewer() }; idle(); pause(500)
 
         // ---------------- 7) ส่งออกรูป (ตั้งใจ) / 8) แชร์ .bsx / 9) เปิดด้วยแอปอื่น
         intending(hasAction(Intent.ACTION_OPEN_DOCUMENT_TREE)).respondWith(pickResult(treeUri("BSExport")))
