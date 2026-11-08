@@ -1,3 +1,5 @@
+import java.security.KeyStore
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -32,7 +34,7 @@ android {
                     val types = listOf("PKCS12", "JKS")
                     types.firstNotNullOfOrNull { t ->
                         try {
-                            java.security.KeyStore.getInstance(t).apply { ksFile.inputStream().use { load(it, storePw.toCharArray()) } }
+                            KeyStore.getInstance(t).apply { ksFile.inputStream().use { load(it, storePw.toCharArray()) } }
                                 .aliases().toList().firstOrNull()
                         } catch (e: Exception) { null }
                     } ?: "bestspace"
