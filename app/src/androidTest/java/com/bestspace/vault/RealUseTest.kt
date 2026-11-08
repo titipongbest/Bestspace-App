@@ -107,9 +107,16 @@ class RealUseTest {
 
     private fun check(name: String, ok: Boolean, detail: String = "") {
         out.add((if (ok) "PASS " else "FAIL ") + name + if (!ok && detail.isNotEmpty()) " – $detail" else "")
+        report()                                  // บันทึกทีละข้อ – พังกลางทางก็ยังเห็นผลที่ผ่านมา
     }
 
-    private fun <T> main(block: () -> T): T { var r: T? = null; ins.runOnMainSync { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }
+    /** รันบน main thread – ข้อผิดพลาดโยนกลับมาที่ตัวทดสอบ (ไม่ทำให้โปรเซสล่ม) */
+    private fun <T> main(block: () -> T): T {
+        var r: T? = null; var err: Throwable? = null
+        ins.runOnMainSync { try { r = block() } catch (t: Throwable) { err = t } }
+        err?.let { throw it }
+        @Suppress("UNCHECKED_CAST") return r as T
+    }
 
     private fun waitFor(label: String, ms: Long = 60_000, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
@@ -169,7 +176,10 @@ class RealUseTest {
             }
         }.also { it.isDaemon = true; it.start() }
         Intents.init()
-        try { run() } finally {
+        try { run() } catch (t: Throwable) {
+            val at = t.stackTrace.firstOrNull { it.className.startsWith("com.bestspace") }
+            out.add("FAIL ทดสอบหยุดกลางทาง: ${t.javaClass.simpleName}: ${t.message?.take(300)} @ ${at?.fileName}:${at?.lineNumber}")
+        } finally {
             Intents.release(); answering = false
             out.add("NOTE หน้าต่างที่ตอบ: " + asked.joinToString(" | "))
         }

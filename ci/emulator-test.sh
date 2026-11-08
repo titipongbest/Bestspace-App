@@ -26,7 +26,7 @@ note "ผลทดสอบบน emulator (API $(adb shell getprop ro.build.ver
 if grep -q "INSTRUMENTATION_FAILED\|Process crashed\|shortMsg" $OUT/instrument.txt; then
   echo "::error title=instrument::$(grep -m5 -E 'shortMsg|longMsg|Process crashed|Exception' $OUT/instrument.txt | tr '\n' ' ' | cut -c1-900)"
 fi
-grep -m8 -E "^\s+at |Exception|Error" $OUT/instrument.txt | head -8 | while IFS= read -r l; do echo "::warning title=instrument::$l"; done
+note "instrument output" "$(head -c 2500 $OUT/instrument.txt)"
 # ---- หน่วยความจำตอนล็อค
 python3 ci/scan.py $OUT > /dev/null; note "หน่วยความจำของแอปตอนล็อค" "$(cat $OUT/memscan.txt)"
 rm -f $OUT/mem.bin
