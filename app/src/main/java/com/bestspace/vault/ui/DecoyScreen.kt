@@ -78,7 +78,7 @@ object DecoyNotes {
     fun save(ctx: Context, notes: List<Note>) {
         val a = JSONArray()
         notes.forEach { a.put(JSONObject().put("id", it.id).put("t", it.text).put("d", it.done)) }
-        prefs(ctx).edit().putString("items", a.toString()).apply()
+        prefs(ctx).edit().putString("items", a.toString()).commit()   // ล็อคแล้วแอปปิดตัวเอง – ต้องเขียนลงดิสก์ทันที
     }
 }
 

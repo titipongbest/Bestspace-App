@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity(), Bridge {
         )
         super.onCreate(savedInstanceState)
         model.bridge = this
+        // เพิ่งเปิดใหม่หลังล็อค: แสดงเหตุผลที่ล็อค (เช่น ไม่มีการใช้งาน) ที่หน้าใส่รหัส
+        intent?.getStringExtra(RestartActivity.EXTRA_MSG)?.let { if (model.unlockMsg == null) model.unlockMsg = it }
         setContent { BestSpaceTheme { App(model, ::requestAccess) } }
 
         // ล็อคอัตโนมัติเมื่อไม่มีการใช้งาน (ระหว่างเล่นวิดีโอไม่นับ – เหมือนแอปคอม)
@@ -74,6 +76,7 @@ class MainActivity : ComponentActivity(), Bridge {
 
     override fun onStart() {
         super.onStart()
+        model.visible = true
         model.suppressLock = false
     }
 
@@ -91,6 +94,7 @@ class MainActivity : ComponentActivity(), Bridge {
     /** ออกจากแอป / ปิดจอ / สลับแอป → ล็อคทันที (ยกเว้นตอนเปิดหน้าต่างเลือกไฟล์ของระบบ หรือส่งไฟล์ให้แอปอื่น) */
     override fun onStop() {
         super.onStop()
+        model.visible = false
         if (!model.suppressLock && !isChangingConfigurations) model.requestLock(null)
     }
 
