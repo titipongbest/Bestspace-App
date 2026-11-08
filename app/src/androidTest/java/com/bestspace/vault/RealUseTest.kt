@@ -15,11 +15,10 @@ import android.util.Size
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
@@ -42,7 +41,6 @@ import kotlinx.coroutines.CompletableDeferred
 import org.junit.AfterClass
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -101,7 +99,10 @@ class RealUseTest {
         }
     }
 
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    // เปิดแอปแบบปกติ (นาฬิกาจริง) แล้วแตะหน้าจอจริงผ่าน UiAutomator
+    private lateinit var scenario: ActivityScenario<MainActivity>
+    private lateinit var act: MainActivity
+    private val dev get() = UiDevice.getInstance(ins)
     private lateinit var model: VaultModel
     private val asked = ArrayList<String>()
     @Volatile private var answering = true
@@ -120,14 +121,7 @@ class RealUseTest {
         @Suppress("UNCHECKED_CAST") return r as T
     }
 
-    /** รอตามเวลาจริง พร้อมเดินเฟรมของ Compose (ในชุดทดสอบ หน้าจอวาดใหม่เฉพาะตอนเดินนาฬิกาเท่านั้น) */
-    private fun pause(ms: Long) {
-        val end = System.currentTimeMillis() + ms
-        while (System.currentTimeMillis() < end) {
-            try { compose.mainClock.advanceTimeByFrame() } catch (_: Throwable) {}
-            Thread.sleep(16)
-        }
-    }
+    private fun pause(ms: Long) = Thread.sleep(ms)
 
     private fun waitFor(label: String, ms: Long = 60_000, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
@@ -169,7 +163,7 @@ class RealUseTest {
             if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }
             return null
         }
-        walk(compose.activity.window.decorView)
+        walk(act.window.decorView)
     }
 
     private fun fidOf(pred: (String) -> Boolean): String? = main {
@@ -179,7 +173,8 @@ class RealUseTest {
     private fun sha(f: File) = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(f.readBytes()))
 
     @Test fun realUseAndLeaks() {
-        model = main { ViewModelProvider(compose.activity)[VaultModel::class.java] }
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        scenario.onActivity { act = it; model = ViewModelProvider(it)[VaultModel::class.java] }
         val responder = Thread {
             while (answering) {
                 try { ins.runOnMainSync { model.ask?.let { if (!it.result.isCompleted) answer(it) } } } catch (_: Throwable) {}
@@ -192,6 +187,7 @@ class RealUseTest {
             out.add("FAIL ทดสอบหยุดกลางทาง: ${t.javaClass.simpleName}: ${t.message?.take(300)} @ ${at?.fileName}:${at?.lineNumber}")
         } finally {
             Intents.release(); answering = false
+            runCatching { scenario.close() }
             out.add("NOTE หน้าต่างที่ตอบ: " + asked.joinToString(" | "))
         }
         assertTrue(out.filter { it.startsWith("FAIL") }.joinToString("\n"), out.none { it.startsWith("FAIL") })
@@ -199,25 +195,23 @@ class RealUseTest {
 
     private fun run() {
         val img = args.getString("img")!!; val vid = args.getString("vid")!!; val txt = args.getString("txt")!!
-        // ---------------- 1) หน้าพราง (แอปโน้ต)
-        compose.waitForIdle()
-        check("เปิดแอปเจอหน้าโน้ต (หน้าพราง) ก่อน", main { model.decoy } && runCatching { compose.onNodeWithText("โน้ต").assertExists() }.isSuccess)
-        compose.onNodeWithContentDescription("เพิ่มโน้ต").performClick()
-        compose.waitForIdle()
-        check("แตะ + สั้นๆ = หน้าต่างเพิ่มโน้ต (ไม่เข้าตู้)",
-            runCatching { compose.onNodeWithText("โน้ตใหม่").assertExists() }.isSuccess && main { model.decoy })
-        runCatching { compose.onNodeWithText("ยกเลิก").performClick() }
-        compose.waitForIdle()
-        // กดค้าง 3 วินาที
-        val fab = compose.onNodeWithContentDescription("เพิ่มโน้ต")
-        fab.performTouchInput { down(center) }
-        compose.mainClock.advanceTimeBy(1500); compose.waitForIdle()
-        val early = main { model.decoy }
-        compose.mainClock.advanceTimeBy(1900); compose.waitForIdle()
-        if (main { model.decoy }) runCatching { compose.waitUntil(8_000) { !model.decoy } }
-        runCatching { fab.performTouchInput { up() } }        // เข้าตู้แล้ว ปุ่มหายไปก่อนยกนิ้ว = ปกติ
-        compose.waitForIdle()
-        check("กดค้างไม่ถึง 3 วิ ยังไม่เข้าตู้", early)
+        // ---------------- 1) หน้าพราง (แอปโน้ต) – แตะจอจริง
+        val title = dev.wait(Until.hasObject(By.text("โน้ต")), 10_000) == true
+        check("เปิดแอปเจอหน้าโน้ต (หน้าพราง) ก่อน", main { model.decoy } && title)
+        val fab = dev.wait(Until.findObject(By.desc("เพิ่มโน้ต")), 5_000)
+        check("มีปุ่ม + ในหน้าโน้ต", fab != null)
+        if (fab == null) return
+        val c = fab.visibleCenter
+        fab.click()
+        val dlg = dev.wait(Until.hasObject(By.text("โน้ตใหม่")), 5_000) == true
+        check("แตะ + สั้นๆ = หน้าต่างเพิ่มโน้ต (ไม่เข้าตู้)", dlg && main { model.decoy })
+        dev.findObject(By.text("ยกเลิก"))?.click(); pause(600)
+        dev.swipe(c.x, c.y, c.x, c.y, 300)                  // กดค้าง ~1.5 วิ แล้วปล่อย
+        pause(800)
+        check("กดค้างไม่ถึง 3 วิ ยังไม่เข้าตู้", main { model.decoy })
+        dev.findObject(By.text("ยกเลิก"))?.click(); pause(600)
+        dev.swipe(c.x, c.y, c.x, c.y, 760)                  // กดค้าง ~3.8 วิ
+        waitFor("เข้าหน้าตู้", 8_000) { !model.decoy }
         check("กด + ค้าง 3 วิ = เข้าหน้าตู้", !main { model.decoy }, "gate=${main { model.gate }}")
         check("ยังไม่มีตู้ → หน้าสร้างตู้", main { model.gate } == Gate.SETUP, "gate=${main { model.gate }}")
 

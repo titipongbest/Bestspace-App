@@ -28,7 +28,9 @@ adb shell rm -rf $R
 # ---- ผลทดสอบในแอป
 [ -f $OUT/results.txt ] || echo "FAIL ไม่มีไฟล์ผลทดสอบ" > $OUT/results.txt
 grep '^FAIL' $OUT/results.txt | head -20 | while IFS= read -r l; do echo "::error title=emulator::$l"; done
-note "ผลทดสอบบน emulator (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))" "$(cat $OUT/results.txt)"
+API=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+split -l 18 $OUT/results.txt $OUT/res-
+i=1; for f in $OUT/res-*; do note "ผลทดสอบบน emulator API $API (ส่วน $i)" "$(cat $f)"; i=$((i+1)); done
 if grep -q "INSTRUMENTATION_FAILED\|Process crashed\|shortMsg" $OUT/instrument.txt; then
   echo "::error title=instrument::$(grep -m5 -E 'shortMsg|longMsg|Process crashed|Exception' $OUT/instrument.txt | tr '\n' ' ' | cut -c1-900)"
 fi
