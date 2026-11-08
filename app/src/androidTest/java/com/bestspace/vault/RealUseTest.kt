@@ -149,7 +149,15 @@ class RealUseTest {
         out.add("FAIL รอไม่สำเร็จ: $label (busy=${main { model.busy }} ask=${main { model.ask?.javaClass?.simpleName }} error=${main { model.error }})")
         return false
     }
-    private fun idle(ms: Long = 120_000) = waitFor("งานเสร็จ", ms) { model.busy == null && model.ask == null }
+    private fun idle(ms: Long = 120_000): Boolean {
+        var stableSince = 0L
+        return waitFor("งานเสร็จ", ms) {
+            val free = model.busy == null && model.ask == null
+            val now = System.currentTimeMillis()
+            if (!free) stableSince = 0L else if (stableSince == 0L) stableSince = now
+            free && now - stableSince > 800
+        }
+    }
 
     /** ตอบหน้าต่างถาม-ตอบแบบผู้ใช้ (ปุ่มเดียวกับที่ผู้ใช้กด) */
     @Suppress("UNCHECKED_CAST")
