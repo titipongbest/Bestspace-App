@@ -7,12 +7,17 @@ adb wait-for-device
 adb root >/dev/null 2>&1; sleep 4; adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 2; done
 for f in $OUT/src/*; do adb push "$f" /sdcard/Download/; done
-note "ไฟล์ลับต้นฉบับในเครื่องก่อนทดสอบ" "$(adb shell ls -l /sdcard/Download/ | tr -d '\r')"
 adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
 adb shell "find /data/media/0 -type f 2>/dev/null" | sort > $OUT/files-before.txt
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# ให้สิทธิ์เข้าถึงไฟล์ทั้งหมดก่อนโปรเซสของแอปเริ่ม (เหมือนผู้ใช้กดอนุญาตในหน้าตั้งค่า)
+adb shell appops set com.bestspace.vault MANAGE_EXTERNAL_STORAGE allow
+adb shell pm grant com.bestspace.vault android.permission.POST_NOTIFICATIONS 2>/dev/null
+SEEN="$(adb shell ls -l /sdcard/Download/ | tr -d '\r')
+--- มุมมองของแอป:
+$(adb shell run-as com.bestspace.vault ls -l /sdcard/Download/ 2>&1 | tr -d '\r')"
 adb logcat -c
 adb shell am instrument -w -e M "$M" -e img "$IMG" -e vid "$VID" -e txt "$TXT" -e hImg "$H_IMG" -e hVid "$H_VID" \
   com.bestspace.vault.test/androidx.test.runner.AndroidJUnitRunner > $OUT/instrument.txt 2>&1
@@ -27,23 +32,29 @@ note "ผลทดสอบบน emulator (API $(adb shell getprop ro.build.ver
 if grep -q "INSTRUMENTATION_FAILED\|Process crashed\|shortMsg" $OUT/instrument.txt; then
   echo "::error title=instrument::$(grep -m5 -E 'shortMsg|longMsg|Process crashed|Exception' $OUT/instrument.txt | tr '\n' ' ' | cut -c1-900)"
 fi
-note "instrument output" "$(head -c 2500 $OUT/instrument.txt)"
+grep -q "OK (1 test)" $OUT/instrument.txt || note "instrument output" "$(head -c 2500 $OUT/instrument.txt)"
 # ---- หน่วยความจำตอนล็อค
-python3 ci/scan.py $OUT > /dev/null; note "หน่วยความจำของแอปตอนล็อค" "$(cat $OUT/memscan.txt)"
+python3 ci/scan.py $OUT > /dev/null
 rm -f $OUT/mem.bin
 # ---- ไล่หารหัสลับทั้งเครื่อง (ไฟล์ทุกที่ที่อ่านได้ในฐานะ root)
 adb shell "grep -rlaF '$M' /data/media /data/data /data/user_de /data/system /data/system_ce /data/system_de /data/misc /data/misc_ce /data/misc_de /data/local /data/anr /data/tombstones /data/vendor 2>/dev/null" \
   | tr -d '\r' | sort -u > $OUT/grep.txt
 EXPECTED=$(grep -c "/BSExport/" $OUT/grep.txt)
 grep -v "/BSExport/" $OUT/grep.txt > $OUT/leaks.txt
-note "ไล่หาข้อมูลลับทั้งเครื่อง" "ไฟล์ที่ส่งออกเอง (ตั้งใจ): $EXPECTED
-ไฟล์อื่นที่มีรหัสลับ: $(wc -l < $OUT/leaks.txt)
-$(head -40 $OUT/leaks.txt)"
+
 [ -s $OUT/leaks.txt ] && echo "::error title=leak::พบข้อมูลลับนอกตู้ $(wc -l < $OUT/leaks.txt) ไฟล์"
-LC=$(grep -F "$M" $OUT/logcat.txt | grep -v "TestRunner\|MonitoringInstr" | head -15)
-note "logcat ที่มีรหัสลับ (ไม่นับของตัวทดสอบ)" "${LC:-ไม่มี}"
+LC=$(grep -F "$M" $OUT/logcat.txt | grep -v "TestRunner\|MonitoringInstr" | cut -c1-220 | head -12)
 adb shell "find /data/media/0 -type f 2>/dev/null" | sort > $OUT/files-after.txt
-note "ไฟล์ใหม่ใน /sdcard ระหว่างใช้งาน" "$(comm -13 $OUT/files-before.txt $OUT/files-after.txt | head -60)"
+note "ข้อมูลหลงเหลือ" "== หน่วยความจำของแอปตอนล็อค
+$(cat $OUT/memscan.txt)
+== ไล่หารหัสลับทั้งเครื่อง: ส่งออกเอง(ตั้งใจ) $EXPECTED ไฟล์ • ไฟล์อื่น $(wc -l < $OUT/leaks.txt) ไฟล์
+$(head -30 $OUT/leaks.txt)
+== logcat ที่มีรหัสลับ (ไม่นับตัวทดสอบ)
+${LC:-ไม่มี}
+== ไฟล์ใหม่ใน /sdcard ระหว่างใช้งาน
+$(comm -13 $OUT/files-before.txt $OUT/files-after.txt | head -40)
+== ไฟล์ต้นฉบับก่อนทดสอบ
+$SEEN"
 grep -q '^FAIL' $OUT/results.txt && exit 1
 [ -s $OUT/leaks.txt ] && exit 1
 grep -q "OK (1 test)" $OUT/instrument.txt || { echo "::error title=instrument::$(tail -c 900 $OUT/instrument.txt | tr '\n' ' ')"; exit 1; }
