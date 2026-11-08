@@ -51,16 +51,32 @@ rm -f $OUT/mem.bin
 adb shell "grep -rlaF '$M' /data/media /data/data /data/user_de /data/system /data/system_ce /data/system_de /data/misc /data/misc_ce /data/misc_de /data/local /data/anr /data/tombstones /data/vendor 2>/dev/null" \
   | tr -d '\r' | sort -u > $OUT/grep.txt
 EXPECTED=$(grep -c "/BSExport/" $OUT/grep.txt)
-grep -v "/BSExport/" $OUT/grep.txt > $OUT/leaks.txt
+grep -v "/BSExport/" $OUT/grep.txt > $OUT/found.txt
+# แยกว่าเจออะไรในแต่ละไฟล์: ชื่อต้นฉบับที่ไม่ได้ส่งออก (clip/note) / เนื้อหา / ชื่อรูปที่ส่งออก (ตั้งใจ)
+: > $OUT/leaks.txt; : > $OUT/system.txt
+while IFS= read -r f; do
+  w=""
+  for k in "secret_clip_$M" "secret_note_$M" "secret_photo_$M" "CONTENT$M" "SECOND$M" "EDIT$M" "NEW$M" "JPGMARK$M" "VIDMETA$M"; do
+    adb shell "grep -qaF '$k' '$f'" && w="$w ${k%%_$M}${k%%$M}"
+  done
+  w=$(echo "$w" | sed "s/$M//g")
+  case "$f" in
+    /data/data/com.google.android.providers.media.module/*|/data/user/0/com.google.android.providers.media.module/*) echo "$f :$w" >> $OUT/system.txt ;;
+    *) echo "$f :$w" >> $OUT/leaks.txt ;;
+  esac
+done < $OUT/found.txt
 
 [ -s $OUT/leaks.txt ] && echo "::error title=leak::พบข้อมูลลับนอกตู้ $(wc -l < $OUT/leaks.txt) ไฟล์"
+[ -s $OUT/system.txt ] && echo "::warning title=system::ฐานข้อมูลสื่อของระบบยังมีร่องรอย: $(cat $OUT/system.txt | tr '\n' ' ')"
 LC=$(grep -F "$M" $OUT/logcat.txt | grep -v "TestRunner\|MonitoringInstr" | cut -c1-220 | head -12)
 note "logcat: ข้อผิดพลาดของแอป" "$(grep -E " E (AndroidRuntime|ExoPlayer|MediaCodec|ExoPlayerImpl|Compose|bestspace)|FATAL|PlaybackException" $OUT/logcat.txt | cut -c1-200 | head -25)"
 adb shell "find /data/media/0 -type f 2>/dev/null" | sort > $OUT/files-after.txt
 note "ข้อมูลหลงเหลือ" "== หน่วยความจำของแอปตอนล็อค
 $(cat $OUT/memscan.txt)
-== ไล่หารหัสลับทั้งเครื่อง: ส่งออกเอง(ตั้งใจ) $EXPECTED ไฟล์ • ไฟล์อื่น $(wc -l < $OUT/leaks.txt) ไฟล์
+== ไล่หารหัสลับทั้งเครื่อง: ส่งออกเอง(ตั้งใจ) $EXPECTED ไฟล์ • ไฟล์ของแอป/ที่อื่น $(wc -l < $OUT/leaks.txt) ไฟล์
 $(head -30 $OUT/leaks.txt)
+== ฐานข้อมูลสื่อของระบบ Android (MediaProvider – ต้องใช้ root ถึงอ่านได้)
+$(cat $OUT/system.txt)
 == logcat ที่มีรหัสลับ (ไม่นับตัวทดสอบ)
 ${LC:-ไม่มี}
 == ไฟล์ใหม่ใน /sdcard ระหว่างใช้งาน

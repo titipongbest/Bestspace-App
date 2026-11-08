@@ -310,14 +310,15 @@ class RealUseTest {
 
         // ---------------- 10) ล็อค
         val cm = ins.targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipBefore = main { cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "" }
-        check("คัดลอกข้อความได้ระหว่างปลดล็อค", clipBefore.contains("CONTENT${M}T"))
+        // ดูแค่ว่ามีข้อความในคลิปบอร์ด (ไม่อ่านเนื้อหา – ตัวทดสอบต้องไม่ถือข้อมูลลับเอง)
+        val clipBefore = main { cm.hasPrimaryClip() && cm.primaryClipDescription?.hasMimeType("text/*") == true }
+        check("คัดลอกข้อความได้ระหว่างปลดล็อค", clipBefore)
         main { model.requestLock("ล็อคแล้ว") }
         waitFor("ล็อค", 30_000) { model.gate == Gate.UNLOCK && model.busy == null }
         pause(1500)
         check("ล็อคแล้วกลับไปหน้าโน้ต (หน้าพราง)", main { model.decoy })
-        val clipAfter = main { cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "" }
-        check("ล็อคแล้วคลิปบอร์ดถูกล้าง", !clipAfter.contains(M), clipAfter.take(40))
+        val clipAfter = main { cm.hasPrimaryClip() && (cm.primaryClip?.getItemAt(0)?.text?.length ?: 0) > 0 }
+        check("ล็อคแล้วคลิปบอร์ดถูกล้าง", !clipAfter)
         val tmpLeft = listOf(main { model.openDir }, main { model.shareDir }).flatMap { d -> d.walkTopDown().filter { it.isFile }.toList() }
         check("ล็อคแล้วไฟล์ชั่วคราวในแคชถูกลบ", tmpLeft.isEmpty(), tmpLeft.joinToString { it.name })
         val cache = ins.targetContext.cacheDir.walkTopDown().filter { it.isFile }.map { it.relativeTo(ins.targetContext.cacheDir).path }.toList()
