@@ -269,13 +269,11 @@ class RealUseTest {
         val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
         main { model.openViewer(fImg) }; pause(2000); main { model.closeViewer() }; idle(); pause(500)
         main { model.openViewer(fVid) }; pause(3500)
-        out.add("NOTE หน้าดูวิดีโอ: viewer=${main { model.viewer?.let { "${it.start}/${it.ids.size}" } }} gate=${main { model.gate }} จอ: ${screen()}")
         check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
         main { model.closeViewer() }; idle(); pause(500)
 
         // ---------------- 5) แก้ข้อความ + คัดลอก
         main { model.openViewer(fTxt) }
-        pause(1500); out.add("NOTE หน้าข้อความ: viewer=${main { model.viewer?.let { "${it.start}/${it.ids.size}" } }} จอ: ${screen()}")
         waitFor("เปิดข้อความ", 20_000) { model.textSession != null }
         pause(800)
         val ed = findEdit()
