@@ -83,6 +83,8 @@ class RealUseTest {
             // ให้ระบบรู้จักไฟล์ต้นฉบับ + สร้างภาพย่อของระบบไว้ (เหมือนรูปที่เคยเปิดดูในแกลเลอรี)
             val src = listOf(args.getString("img")!!, args.getString("vid")!!, args.getString("txt")!!)
                 .map { File(sd, "Download/$it").absolutePath }
+            val missing = src.filter { !File(it).isFile }
+            if (missing.isNotEmpty()) out.add("FAIL ไม่พบไฟล์ต้นฉบับก่อนทดสอบ: " + missing.joinToString { File(it).name })
             val done = java.util.concurrent.CountDownLatch(src.size)
             val uris = java.util.concurrent.ConcurrentHashMap<String, Uri>()
             MediaScannerConnection.scanFile(ins.targetContext, src.toTypedArray(), null) { p, u -> if (u != null) uris[p] = u; done.countDown() }
@@ -234,6 +236,7 @@ class RealUseTest {
         check("ไม่มีชื่อไฟล์ลับค้างในฐานข้อมูลสื่อของระบบ (MediaStore)", ms == 0, "พบ $ms แถว")
 
         // ---------------- 4) ดูรูป / เล่นวิดีโอ
+        if (n < 3) return
         Thread.sleep(2500)          // แกลเลอรีสร้างภาพย่อ
         val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
         main { model.openViewer(fImg) }; Thread.sleep(2000); main { model.closeViewer() }; idle()
