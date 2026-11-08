@@ -6,7 +6,16 @@ note() { local t="$1"; shift; local m; m=$(printf '%s' "$*" | sed ':a;N;$!ba;s/%
 adb wait-for-device
 adb root >/dev/null 2>&1; sleep 4; adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 2; done
-for f in $OUT/src/*; do adb push "$f" /sdcard/Download/; done
+# รอจน /sdcard เขียนได้จริง (ที่เก็บไฟล์อาจพร้อมช้ากว่าระบบบูตเสร็จ)
+for i in $(seq 1 60); do adb shell "mkdir -p /sdcard/Download && touch /sdcard/Download/.probe && rm /sdcard/Download/.probe" 2>/dev/null && break; sleep 3; done
+for f in $OUT/src/*; do
+  n=$(basename "$f")
+  for i in 1 2 3 4 5; do
+    adb push "$f" /sdcard/Download/ && [ "$(adb shell stat -c %s "/sdcard/Download/$n" 2>/dev/null | tr -d '\r')" = "$(stat -c %s "$f")" ] && break
+    echo "push $n ไม่สำเร็จ ลองใหม่ ($i)"; sleep 5
+  done
+done
+sleep 5
 adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
 adb shell "find /data/media/0 -type f 2>/dev/null" | sort > $OUT/files-before.txt
