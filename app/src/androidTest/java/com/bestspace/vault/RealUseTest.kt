@@ -1,0 +1,354 @@
+package com.bestspace.vault
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.util.Size
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.bestspace.vault.core.Crypto
+import com.bestspace.vault.core.Vault
+import com.bestspace.vault.ui.Ask
+import com.bestspace.vault.ui.AskChoice
+import com.bestspace.vault.ui.AskConfirm
+import com.bestspace.vault.ui.AskCover
+import com.bestspace.vault.ui.AskInfo
+import com.bestspace.vault.ui.AskInput
+import com.bestspace.vault.ui.AskShareMode
+import com.bestspace.vault.ui.Gate
+import com.bestspace.vault.ui.MainActivity
+import com.bestspace.vault.ui.VaultModel
+import kotlinx.coroutines.CompletableDeferred
+import org.junit.AfterClass
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+
+/**
+ * ใช้แอปจริงบน emulator แบบผู้ใช้: หน้าพราง → กด + ค้าง 3 วิ → สร้างตู้ → นำเข้า (ลบต้นฉบับ) → ดูรูป/วิดีโอ →
+ * แก้ข้อความ + คัดลอก → ข้อความใหม่ → ส่งออก → แชร์ .bsx → เปิดด้วยแอปอื่น → ล็อค
+ * แล้วตรวจสิ่งที่หลงเหลือ + เก็บหน่วยความจำของโปรเซสตอนล็อคไว้ให้ CI ไล่หา (ตัวทดสอบไม่เคยอ่านเนื้อหาไฟล์ลับเอง)
+ *
+ * ไฟล์ลับต้นฉบับถูกสร้างบนเครื่อง CI แล้ว adb push ไว้ที่ /sdcard/Download ก่อนรัน – ชื่อ/แฮชส่งมาทาง argument
+ */
+@RunWith(AndroidJUnit4::class)
+class RealUseTest {
+    companion object {
+        private val args get() = InstrumentationRegistry.getArguments()
+        private val ins get() = InstrumentationRegistry.getInstrumentation()
+        val out = ArrayList<String>()
+        private val thumbsBefore = HashSet<String>()
+
+        fun sh(cmd: String): String =
+            ins.uiAutomation.executeShellCommand(cmd).let { pfd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes().toString(Charsets.UTF_8) }
+            }
+
+        val sd: File get() = Environment.getExternalStorageDirectory()
+        fun thumbFiles(): Set<String> = listOf("Pictures", "Movies", "DCIM", "Music", "Download")
+            .flatMap { File(sd, "$it/.thumbnails").listFiles()?.toList() ?: emptyList() }
+            .filter { it.isFile && it.name != ".database_uuid" }.map { it.absolutePath }.toSet()
+
+        @BeforeClass @JvmStatic fun prepare() {
+            val pkg = ins.targetContext.packageName
+            sh("appops set $pkg MANAGE_EXTERNAL_STORAGE allow")
+            sh("pm grant $pkg android.permission.POST_NOTIFICATIONS")
+            File(sd, "BSExport").mkdirs(); File(sd, "BSShare").mkdirs()
+            // ให้ระบบรู้จักไฟล์ต้นฉบับ + สร้างภาพย่อของระบบไว้ (เหมือนรูปที่เคยเปิดดูในแกลเลอรี)
+            val src = listOf(args.getString("img")!!, args.getString("vid")!!, args.getString("txt")!!)
+                .map { File(sd, "Download/$it").absolutePath }
+            val done = java.util.concurrent.CountDownLatch(src.size)
+            val uris = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+            MediaScannerConnection.scanFile(ins.targetContext, src.toTypedArray(), null) { p, u -> if (u != null) uris[p] = u; done.countDown() }
+            done.await(30, java.util.concurrent.TimeUnit.SECONDS)
+            for ((p, u) in uris) if (!p.endsWith(".txt")) try {
+                ins.targetContext.contentResolver.loadThumbnail(u, Size(256, 256), null).recycle()
+            } catch (e: Exception) { out.add("NOTE ภาพย่อระบบของ ${File(p).name} สร้างไม่ได้: ${e.message}") }
+            thumbsBefore += thumbFiles()
+            out.add("NOTE ภาพย่อของระบบก่อนนำเข้า: ${thumbsBefore.size} ไฟล์")
+        }
+
+        @AfterClass @JvmStatic fun report() {
+            try { File(sd, "BSResults").mkdirs(); File(sd, "BSResults/results.txt").writeText(out.joinToString("\n")) } catch (_: Exception) {}
+        }
+    }
+
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private lateinit var model: VaultModel
+    private val asked = ArrayList<String>()
+    @Volatile private var answering = true
+    private val M get() = args.getString("M")!!
+
+    private fun check(name: String, ok: Boolean, detail: String = "") {
+        out.add((if (ok) "PASS " else "FAIL ") + name + if (!ok && detail.isNotEmpty()) " – $detail" else "")
+    }
+
+    private fun <T> main(block: () -> T): T { var r: T? = null; ins.runOnMainSync { r = block() }; @Suppress("UNCHECKED_CAST") return r as T }
+
+    private fun waitFor(label: String, ms: Long = 60_000, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (main(cond)) return true
+            Thread.sleep(100)
+        }
+        out.add("FAIL รอไม่สำเร็จ: $label (busy=${main { model.busy }} ask=${main { model.ask?.javaClass?.simpleName }} error=${main { model.error }})")
+        return false
+    }
+    private fun idle(ms: Long = 120_000) = waitFor("งานเสร็จ", ms) { model.busy == null && model.ask == null }
+
+    /** ตอบหน้าต่างถาม-ตอบแบบผู้ใช้ (ปุ่มเดียวกับที่ผู้ใช้กด) */
+    @Suppress("UNCHECKED_CAST")
+    private fun answer(a: Ask<*>) {
+        val r = a.result as CompletableDeferred<Any?>
+        when (a) {
+            is AskConfirm -> { asked.add("ยืนยัน: ${a.title}"); r.complete(a.title != "สำรองไฟล์กุญแจ") }
+            is AskChoice -> { asked.add("เลือก: ${a.title}"); r.complete(a.title == "ลบต้นฉบับ?") }
+            is AskInput -> { asked.add("กรอก: ${a.title}"); r.complete(if (a.password) "share-pass-777" else "note_${M}N.txt") }
+            is AskShareMode -> r.complete("folder")
+            is AskInfo -> { asked.add("แจ้ง: ${a.title}: ${a.text.take(160).replace('\n', ' ')}"); r.complete(Unit) }
+            is AskCover -> r.complete("")
+            else -> r.complete(null)
+        }
+    }
+
+    private fun docUri(rel: String): Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$rel")
+    private fun treeUri(rel: String): Uri = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:$rel")
+    private fun pickResult(vararg uris: Uri) = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply {
+        data = uris.first()
+        if (uris.size > 1) clipData = ClipData.newRawUri("", uris[0]).also { c -> uris.drop(1).forEach { c.addItem(ClipData.Item(it)) } }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    })
+
+    private fun findEdit(): EditText? = main {
+        fun walk(v: View): EditText? {
+            if (v is EditText && v.isShown) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        walk(compose.activity.window.decorView)
+    }
+
+    private fun fidOf(pred: (String) -> Boolean): String? = main {
+        synchronized(model.vault) { model.vault.files().entries.firstOrNull { pred((it.value as Map<*, *>)["name"].toString()) }?.key }
+    }
+
+    private fun sha(f: File) = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(f.readBytes()))
+
+    @Test fun realUseAndLeaks() {
+        model = main { ViewModelProvider(compose.activity)[VaultModel::class.java] }
+        val responder = Thread {
+            while (answering) {
+                try { ins.runOnMainSync { model.ask?.let { if (!it.result.isCompleted) answer(it) } } } catch (_: Throwable) {}
+                Thread.sleep(120)
+            }
+        }.also { it.isDaemon = true; it.start() }
+        Intents.init()
+        try { run() } finally {
+            Intents.release(); answering = false
+            out.add("NOTE หน้าต่างที่ตอบ: " + asked.joinToString(" | "))
+        }
+        assertTrue(out.filter { it.startsWith("FAIL") }.joinToString("\n"), out.none { it.startsWith("FAIL") })
+    }
+
+    private fun run() {
+        val img = args.getString("img")!!; val vid = args.getString("vid")!!; val txt = args.getString("txt")!!
+        // ---------------- 1) หน้าพราง (แอปโน้ต)
+        compose.waitForIdle()
+        check("เปิดแอปเจอหน้าโน้ต (หน้าพราง) ก่อน", main { model.decoy } && runCatching { compose.onNodeWithText("โน้ต").assertExists() }.isSuccess)
+        compose.onNodeWithContentDescription("เพิ่มโน้ต").performClick()
+        compose.waitForIdle()
+        check("แตะ + สั้นๆ = หน้าต่างเพิ่มโน้ต (ไม่เข้าตู้)",
+            runCatching { compose.onNodeWithText("โน้ตใหม่").assertExists() }.isSuccess && main { model.decoy })
+        runCatching { compose.onNodeWithText("ยกเลิก").performClick() }
+        compose.waitForIdle()
+        // กดค้าง 3 วินาที
+        val fab = compose.onNodeWithContentDescription("เพิ่มโน้ต")
+        fab.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1500); compose.waitForIdle()
+        val early = main { model.decoy }
+        compose.mainClock.advanceTimeBy(1900); compose.waitForIdle()
+        if (main { model.decoy }) runCatching { compose.waitUntil(8_000) { !model.decoy } }
+        fab.performTouchInput { up() }
+        compose.waitForIdle()
+        check("กดค้างไม่ถึง 3 วิ ยังไม่เข้าตู้", early)
+        check("กด + ค้าง 3 วิ = เข้าหน้าตู้", !main { model.decoy }, "gate=${main { model.gate }}")
+        check("ยังไม่มีตู้ → หน้าสร้างตู้", main { model.gate } == Gate.SETUP, "gate=${main { model.gate }}")
+
+        // ---------------- 2) สร้างตู้ (มีไฟล์กุญแจ = ค่าเริ่มต้น)
+        val pw = "Pw-" + Crypto.hex(Crypto.random(6))
+        main { model.create(pw.toCharArray(), true) }
+        waitFor("สร้างตู้", 90_000) { model.gate == Gate.MAIN && model.busy == null && model.ask == null }
+        val root = main { model.vault.root }
+        check("สร้างตู้ที่ /sdcard/.bestspace + .nomedia", root.absolutePath.endsWith("/.bestspace"))
+
+        // ---------------- 3) นำเข้าไฟล์ (ลบต้นฉบับ) ผ่านหน้าต่างเลือกไฟล์ของระบบ
+        intending(hasAction(Intent.ACTION_OPEN_DOCUMENT))
+            .respondWith(pickResult(docUri("Download/$img"), docUri("Download/$vid"), docUri("Download/$txt")))
+        main { model.addFiles() }
+        Thread.sleep(500); idle()
+        val n = main { synchronized(model.vault) { model.vault.files().size } }
+        check("นำเข้าครบ 3 ไฟล์", n == 3, "ได้ $n")
+        val gone = listOf(img, vid, txt).filter { File(sd, "Download/$it").exists() }
+        check("ต้นฉบับถูกลบ", gone.isEmpty(), gone.joinToString())
+        val leftThumbs = thumbsBefore intersect thumbFiles()
+        check("ภาพย่อของระบบของต้นฉบับถูกลบ", leftThumbs.isEmpty(), leftThumbs.joinToString())
+        val ms = ins.targetContext.contentResolver.query(MediaStore.Files.getContentUri("external"),
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("%${M}N%"), null)
+            ?.use { it.count } ?: -1
+        check("ไม่มีชื่อไฟล์ลับค้างในฐานข้อมูลสื่อของระบบ (MediaStore)", ms == 0, "พบ $ms แถว")
+
+        // ---------------- 4) ดูรูป / เล่นวิดีโอ
+        Thread.sleep(2500)          // แกลเลอรีสร้างภาพย่อ
+        val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
+        main { model.openViewer(fImg) }; Thread.sleep(2000); main { model.closeViewer() }; idle()
+        main { model.openViewer(fVid) }; Thread.sleep(3500)
+        check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
+        main { model.closeViewer() }; idle()
+
+        // ---------------- 5) แก้ข้อความ + คัดลอก
+        main { model.openViewer(fTxt) }
+        waitFor("เปิดข้อความ", 20_000) { model.textSession != null }
+        Thread.sleep(800)
+        val ed = findEdit()
+        check("เปิดไฟล์ข้อความในแอปได้", ed != null)
+        if (ed != null) {
+            main { ed.append("\nEDIT${M}E") }
+            Thread.sleep(300)
+            check("บันทึกข้อความที่แก้", main { model.saveText(model.textSession!!, true) })
+            idle()
+            main { ed.setSelection(0, ed.text.indexOf('\n').coerceAtLeast(1)); ed.onTextContextMenuItem(android.R.id.copy) }
+            Thread.sleep(300)
+        }
+        main { model.closeViewer() }; idle()
+
+        // ---------------- 6) ข้อความใหม่
+        main { model.newText() }
+        waitFor("ข้อความใหม่", 20_000) { model.textSession != null }
+        Thread.sleep(800)
+        findEdit()?.let { e -> main { e.append("NEW${M}W") }; Thread.sleep(300); main { model.saveText(model.textSession!!, true) } }
+        idle(); main { model.closeViewer() }; idle()
+
+        // ---------------- 7) ส่งออกรูป (ตั้งใจ) / 8) แชร์ .bsx / 9) เปิดด้วยแอปอื่น
+        intending(hasAction(Intent.ACTION_OPEN_DOCUMENT_TREE)).respondWith(pickResult(treeUri("BSExport")))
+        main { model.exportItems(listOf(fImg)) }; Thread.sleep(500); idle()
+        intending(hasAction(Intent.ACTION_OPEN_DOCUMENT_TREE)).respondWith(pickResult(treeUri("BSShare")))
+        main { model.shareItems(listOf(fVid)) }; Thread.sleep(500); idle()
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
+        main { model.openExternal(fTxt) }; Thread.sleep(500); idle()
+        val openDir = main { model.openDir }
+        check("เปิดด้วยแอปอื่น: ถอดรหัสชั่วคราวในแคชของแอป", openDir.walkTopDown().any { it.isFile })
+
+        // ---------------- 10) ล็อค
+        val cm = ins.targetContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipBefore = main { cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "" }
+        check("คัดลอกข้อความได้ระหว่างปลดล็อค", clipBefore.contains("CONTENT${M}T"))
+        main { model.requestLock("ล็อคแล้ว") }
+        waitFor("ล็อค", 30_000) { model.gate == Gate.UNLOCK && model.busy == null }
+        Thread.sleep(1500)
+        check("ล็อคแล้วกลับไปหน้าโน้ต (หน้าพราง)", main { model.decoy })
+        val clipAfter = main { cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "" }
+        check("ล็อคแล้วคลิปบอร์ดถูกล้าง", !clipAfter.contains(M), clipAfter.take(40))
+        val tmpLeft = listOf(main { model.openDir }, main { model.shareDir }).flatMap { d -> d.walkTopDown().filter { it.isFile }.toList() }
+        check("ล็อคแล้วไฟล์ชั่วคราวในแคชถูกลบ", tmpLeft.isEmpty(), tmpLeft.joinToString { it.name })
+        val cache = ins.targetContext.cacheDir.walkTopDown().filter { it.isFile }.map { it.relativeTo(ins.targetContext.cacheDir).path }.toList()
+        out.add("NOTE ไฟล์ในแคชของแอปหลังล็อค: ${cache.size} " + cache.take(10).joinToString())
+        check("ล็อคแล้ว master key ไม่อยู่ในตู้ที่แอปถือ", !main { model.vault.isUnlocked })
+
+        // ---------------- 11) เก็บหน่วยความจำของโปรเซสตอนล็อค (CI ไล่หาข้อมูลลับ/กุญแจ)
+        repeat(3) { Runtime.getRuntime().gc(); System.runFinalization(); Thread.sleep(300) }
+        // ไฟล์ส่วนตัวของแอป (prefs, โน้ตหน้าพราง, journal, แคช …) ต้องไม่มีชื่อ/เนื้อหาลับ
+        val data = ins.targetContext.dataDir
+        val mk = M.toByteArray(); val mk16 = M.toByteArray(Charsets.UTF_16LE)
+        fun has(b: ByteArray, n: ByteArray): Boolean { outer@ for (i in 0..b.size - n.size) { for (j in n.indices) if (b[i + j] != n[j]) continue@outer; return true }; return false }
+        val priv = data.walkTopDown().filter { it.isFile && it.length() < (64L shl 20) }
+            .filter { f -> runCatching { f.readBytes().let { has(it, mk) || has(it, mk16) } }.getOrDefault(false) }
+            .map { it.relativeTo(data).path }.toList()
+        check("พื้นที่ส่วนตัวของแอปไม่มีชื่อ/เนื้อหาลับ", priv.isEmpty(), priv.joinToString())
+        val dir = File(sd, "BSResults").also { it.mkdirs() }
+        val bytes = dumpMemory(File(dir, "mem.bin"))
+        out.add("NOTE เก็บหน่วยความจำ ${bytes / (1 shl 20)} MiB")
+
+        // ---------------- 12) ตรวจความถูกต้อง (หลังเก็บหน่วยความจำแล้ว – ตอนนี้ตัวทดสอบถึงจะถอดรหัสอ่านเอง)
+        val v = Vault(root, sd).also { it.unlock(pw) }
+        val mk = Vault::class.java.getDeclaredField("master").also { it.isAccessible = true }.get(v) as ByteArray
+        File(dir, "keys.txt").writeText(Crypto.hex(mk))
+        fun h(fid: String) = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(v.readBytes(fid)))
+        check("รูปในตู้ตรงต้นฉบับทุกไบต์", h(fImg) == args.getString("hImg"))
+        check("วิดีโอในตู้ตรงต้นฉบับทุกไบต์", h(fVid) == args.getString("hVid"))
+        val t = String(v.readBytes(v.files().keys.first { (v.files()[it] as Map<*, *>)["name"] == txt }))
+        check("ข้อความที่แก้ถูกบันทึก", t.contains("CONTENT${M}T") && t.contains("EDIT${M}E"))
+        val nn = v.files().values.map { (it as Map<*, *>)["name"].toString() }
+        check("ข้อความใหม่ถูกบันทึก", nn.any { it.startsWith("note_") } &&
+            String(v.readBytes(v.files().keys.first { (v.files()[it] as Map<*, *>)["name"].toString().startsWith("note_") })).contains("NEW${M}W"))
+        val ex = File(sd, "BSExport").listFiles()!!.toList()
+        check("ส่งออก: ไฟล์ตรงต้นฉบับ ไม่มี .part ค้าง", ex.size == 1 && ex[0].name == img && sha(ex[0]) == args.getString("hImg"),
+            ex.joinToString { it.name })
+        val bsx = File(sd, "BSShare").listFiles()!!.toList()
+        check("แชร์: .bsx 1 ไฟล์ ชื่อสุ่ม", bsx.size == 1 && !bsx[0].name.contains(M) && bsx[0].name.endsWith(".bsx"), bsx.joinToString { it.name })
+        if (bsx.size == 1) {
+            val v2 = Vault(File(ins.targetContext.cacheDir, "chk/.bestspace"), null).also { it.create("x-pass-1234", false) }
+            val id = bsx[0].inputStream().use { v2.importShare(it, bsx[0].name, "share-pass-777", null) }
+            check("เปิด .bsx ด้วยรหัสแชร์ได้ตรงต้นฉบับ", Crypto.hex(MessageDigest.getInstance("SHA-256").digest(v2.readBytes(id))) == args.getString("hVid"))
+            v2.lock(); File(ins.targetContext.cacheDir, "chk").deleteRecursively()
+        }
+        val idx = File(root, "index.enc").readBytes()
+        check("ดัชนีในตู้ไม่มีชื่อไฟล์แบบอ่านออก", !String(idx, Charsets.ISO_8859_1).contains("${M}N"))
+        check("มี .nomedia ในตู้ (แกลเลอรีไม่สแกน)", File(root, ".nomedia").exists())
+        v.lock()
+    }
+
+    /** เขียนหน้าหน่วยความจำ (ไม่ใช่ไฟล์โปรแกรม/ไลบรารี) ที่ไม่ว่างเปล่าทั้งหมดของโปรเซสนี้ลงไฟล์ */
+    private fun dumpMemory(dst: File): Long {
+        var total = 0L
+        val page = ByteArray(4096)
+        RandomAccessFile("/proc/self/mem", "r").use { mem ->
+            FileOutputStream(dst).buffered(1 shl 20).use { o ->
+                for (line in File("/proc/self/maps").readLines()) {
+                    val p = line.trim().split(Regex("\\s+"), 6)
+                    if (p.size < 5 || p[1][0] != 'r') continue
+                    val path = p.getOrNull(5) ?: ""
+                    val anon = path.isEmpty() || path.startsWith("[anon") || path == "[heap]" || path.startsWith("[stack") ||
+                        path.startsWith("/dev/ashmem") || path.startsWith("/memfd") || path.contains("dalvik")
+                    if (!anon) continue
+                    val (lo, hi) = p[0].split("-").map { java.lang.Long.parseUnsignedLong(it, 16) }
+                    if (hi - lo > (3L shl 30)) continue
+                    var a = lo
+                    while (a < hi) {
+                        try {
+                            mem.seek(a); mem.readFully(page)
+                            if (page.any { it != 0.toByte() }) { o.write(page); total += 4096 }
+                        } catch (_: Exception) {}
+                        a += 4096
+                    }
+                }
+            }
+        }
+        return total
+    }
+}
