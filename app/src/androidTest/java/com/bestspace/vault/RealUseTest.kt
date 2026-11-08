@@ -137,7 +137,7 @@ class RealUseTest {
     /** ข้อความบนหน้าจอตอนนี้ (ไว้ดูว่าหน้าไหนเปิดอยู่) */
     private fun screen(): String = try {
         val o = java.io.ByteArrayOutputStream(); dev.dumpWindowHierarchy(o)
-        Regex("(?:text|content-desc)=\"([^\"]+)\"").findAll(o.toString()).map { it.groupValues[1] }.distinct().take(25).joinToString(" | ")
+        Regex("content-desc=\"([^\"]+)\"").findAll(o.toString()).map { it.groupValues[1] }.distinct().take(25).joinToString(" | ")
     } catch (e: Exception) { "?" }
 
     private fun waitFor(label: String, ms: Long = 60_000, cond: () -> Boolean): Boolean {
@@ -303,7 +303,8 @@ class RealUseTest {
         intending(hasAction(Intent.ACTION_OPEN_DOCUMENT_TREE)).respondWith(pickResult(treeUri("BSShare")))
         main { model.shareItems(listOf(fVid)) }; pause(500); idle()
         intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
-        main { model.openExternal(fTxt) }; pause(500); idle()
+        val fTxtNow = fidOf { it == txt }!!                   // บันทึกข้อความแล้วได้รหัสไฟล์ใหม่
+        main { model.openExternal(fTxtNow) }; pause(500); idle()
         val openDir = main { model.openDir }
         check("เปิดด้วยแอปอื่น: ถอดรหัสชั่วคราวในแคชของแอป", openDir.walkTopDown().any { it.isFile })
 
