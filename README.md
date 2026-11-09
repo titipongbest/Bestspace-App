@@ -84,3 +84,9 @@ $kt = (Get-ChildItem "$env:USERPROFILE\.jdks\*\bin\keytool.exe" | Select-Object 
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("bestspace-release.jks")) | Set-Content KEYSTORE_BASE64.txt
 ```
 แล้วใน GitHub: Settings → Secrets and variables → Actions → เพิ่ม `KEYSTORE_BASE64` (เนื้อหาไฟล์ txt) และ `KEYSTORE_PASSWORD`
+
+## ทดสอบบน emulator (สั่งรันเอง)
+GitHub → แท็บ Actions → **Emulator test** → Run workflow — เปิด Android 14 จำลอง แล้วใช้แอปจริงแบบผู้ใช้
+(หน้าพราง + กดค้าง 3 วิ, สร้างตู้, นำเข้าแบบลบต้นฉบับ, ดูรูป/วิดีโอ, แก้ข้อความ, ส่งออก, แชร์ .bsx, ล็อค)
+แล้วไล่หาข้อมูลลับที่หลงเหลือทั้งเครื่อง (root) + ในหน่วยความจำของแอป – ผลแสดงในหน้าสรุปของงาน (annotations)
+ไม่รันเองตอน push

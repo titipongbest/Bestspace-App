@@ -1,3 +1,5 @@
+import java.security.KeyStore
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,15 +22,26 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         if (hasReleaseKey) {
             create("release") {
+                val storePw = System.getenv("KEYSTORE_PASSWORD")
                 storeFile = ksFile
-                storePassword = env("KEYSTORE_PASSWORD")
-                keyAlias = env("KEY_ALIAS") ?: "bestspace"
-                keyPassword = env("KEY_PASSWORD") ?: env("KEYSTORE_PASSWORD")
+                storePassword = storePw
+                // ไม่ได้ตั้ง KEY_ALIAS (หรือว่าง) → ใช้ alias แรกในไฟล์กุญแจเอง
+                keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: run {
+                    val types = listOf("PKCS12", "JKS")
+                    types.firstNotNullOfOrNull { t ->
+                        try {
+                            KeyStore.getInstance(t).apply { ksFile.inputStream().use { load(it, storePw.toCharArray()) } }
+                                .aliases().toList().firstOrNull()
+                        } catch (e: Exception) { null }
+                    } ?: "bestspace"
+                }
+                keyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: storePw
             }
         }
     }
@@ -73,4 +86,16 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
+
+    // ทดสอบบน emulator (ใช้งานจริง + ตรวจข้อมูลหลงเหลือ) – ไม่อยู่ใน APK ที่ติดตั้งจริง
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    androidTestImplementation("androidx.test.espresso:espresso-intents:3.6.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
