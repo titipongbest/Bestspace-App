@@ -89,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +118,7 @@ fun GalleryScreen(model: VaultModel) {
     val shown = remember { mutableStateListOf<Item>() }          // ลำดับระหว่างลาก
     var frozen by remember { mutableStateOf<Listing?>(null) }     // ปล่อยแล้ว: แสดงลำดับใหม่จนกว่ารายการจะโหลดใหม่
     var pressKey by remember { mutableStateOf<String?>(null) }   // รายการที่ถูกกดค้าง
+    var pressSelected by remember { mutableStateOf(false) }      // กดค้างครั้งนี้เพิ่มรายการเข้า "เลือก" ไปแล้ว
     var dragKey by remember { mutableStateOf<String?>(null) }    // ไฟล์ที่กำลังลาก
     var dragStart by remember { mutableStateOf(Offset.Zero) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
@@ -145,6 +147,7 @@ fun GalleryScreen(model: VaultModel) {
         if (dragKey != null) {
             if (commit) { frozen = curL; model.reorder(shown.filter { !it.isDir }.map { it.id }) }
         } else if (commit && k != null && k !in sel) sel.add(k)        // กดค้างแล้วปล่อย = เลือก (เหมือนเดิม)
+        pressSelected = false
         pressKey = null; dragKey = null; dragDelta = Offset.Zero; autoScroll = 0f
     }
     LaunchedEffect(dragKey) {                                     // ลากไปชิดขอบบน/ล่าง = เลื่อนรายการตาม
@@ -158,7 +161,19 @@ fun GalleryScreen(model: VaultModel) {
         if (model.query == lastQuery) return@LaunchedEffect
         delay(250); lastQuery = model.query; model.refresh()
     }
-    LaunchedEffect(model.folder, l.searching) { try { grid.scrollToItem(0) } catch (_: Exception) {} }
+    // จำตำแหน่งเลื่อนของแต่ละโฟลเดอร์ (ในหน่วยความจำเท่านั้น) → กดย้อนกลับแล้วอยู่ที่เดิม, เข้าโฟลเดอร์ใหม่ = เริ่มบนสุด
+    val scrollMemo = remember { HashMap<String?, Pair<Int, Int>>() }
+    val listFolder = l.crumbs.lastOrNull()?.first
+    var prevFolder by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(listFolder, l.searching) {
+        if (l.searching) { try { grid.scrollToItem(0) } catch (_: Exception) {}; return@LaunchedEffect }
+        if (listFolder != prevFolder && prevFolder in l.crumbs.map { it.first }) scrollMemo.remove(listFolder)  // ลงไปโฟลเดอร์ย่อย
+        prevFolder = listFolder
+        val p = scrollMemo[listFolder]
+        try { grid.scrollToItem(p?.first ?: 0, p?.second ?: 0) } catch (_: Exception) {}
+        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+            .collect { scrollMemo[listFolder] = it }
+    }
     BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.searchOpen)) {
         when {
             sel.isNotEmpty() -> sel.clear()
@@ -229,6 +244,10 @@ fun GalleryScreen(model: VaultModel) {
                                     dragStart = Offset(inf.offset.x.toFloat(), inf.offset.y.toFloat())
                                     dragDelta = Offset.Zero
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    // เลือกทันทีที่เครื่องสั่น ไม่ต้องรอปล่อยนิ้ว
+                                    val k = pressKey
+                                    pressSelected = k != null && k !in sel
+                                    if (k != null && pressSelected) sel.add(k)
                                 }
                             },
                             onDrag = { change, amount ->
@@ -240,6 +259,8 @@ fun GalleryScreen(model: VaultModel) {
                                         val now = if (frozen === curL) shown.toList() else curL.items
                                         if (now.firstOrNull { it.id == k }?.isDir == false) {
                                             shown.clear(); shown.addAll(now); dragKey = k
+                                            // กลายเป็นการลากจัดลำดับ → ยกเลิกการเลือกที่เพิ่งเพิ่มตอนกดค้าง (เหมือนเดิม)
+                                            if (pressSelected) { sel.remove(k); pressSelected = false }
                                         }
                                     }
                                     if (dragKey != null) {
@@ -325,7 +346,6 @@ private fun MainBar(model: VaultModel) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู") }
                 DropdownMenu(menu, { menu = false }) {
-                    MenuItem("⇣ นำเข้าไฟล์ .bsx…") { menu = false; model.importBsx() }
                     Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("ขนาดภาพย่อ", Modifier.weight(1f))
                         TextButton(onClick = { model.setCols(model.columns + 1) }, enabled = model.columns < 6) { Text("−") }
@@ -335,8 +355,11 @@ private fun MainBar(model: VaultModel) {
                     HorizontalDivider()
                     MenuItem("💾 สำรองทั้งตู้ (ยังเข้ารหัส) ไปยังโฟลเดอร์…") { menu = false; model.backupVault() }
                     MenuItem("🔑 เปลี่ยนรหัสผ่านหลัก…") { menu = false; model.changePassword() }
-                    if (model.vault.needsKeyfile()) MenuItem("🔑 สำรองไฟล์กุญแจ…") { menu = false; model.backupKeyfile() }
-                    else MenuItem("🔑 เพิ่มไฟล์กุญแจให้ตู้นี้ (กันเดารหัสออฟไลน์)…") { menu = false; model.addKeyfile() }
+                    if (!model.fakeSession) {
+                        if (model.vault.needsKeyfile()) MenuItem("🔑 สำรองไฟล์กุญแจ…") { menu = false; model.backupKeyfile() }
+                        else MenuItem("🔑 เพิ่มไฟล์กุญแจให้ตู้นี้ (กันเดารหัสออฟไลน์)…") { menu = false; model.addKeyfile() }
+                        MenuItem("🎭 ตู้หลอก…") { menu = false; model.fakeVaultMenu() }
+                    }
                     MenuItem("🧹 ล้างแคชและร่องรอย…") { menu = false; model.clearCache() }
                     MenuItem("📂 เลือกตู้อื่น…") { menu = false; model.browseVault() }
                     HorizontalDivider()
@@ -377,6 +400,12 @@ private fun SelectionBar(model: VaultModel) {
                     val oneItem = one?.let { id -> model.listing.items.firstOrNull { it.id == id } }
                     if (oneItem != null && oneItem.media && model.folder != null && !model.listing.searching)
                         DropdownMenuItem(text = { Text("🖼 ตั้งเป็นภาพปกโฟลเดอร์นี้") }, onClick = { menu = false; model.setFolderCoverTo(oneItem.id) })
+                    val dirSel = sel.isNotEmpty() && sel.all { Vault.isDir(it) }
+                    if (dirSel) {
+                        val allPinned = sel.all { id -> model.listing.items.firstOrNull { it.id == id }?.pinned == true }
+                        DropdownMenuItem(text = { Text(if (allPinned) "📌 เลิกปักหมุด" else "📌 ปักหมุดไว้บนสุด") },
+                            onClick = { menu = false; model.pinFolders(sel.toList(), !allPinned) })
+                    }
                     if (one != null && !Vault.isDir(one)) {
                         DropdownMenuItem(text = { Text("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") }, onClick = { menu = false; model.openExternal(one) })
                         DropdownMenuItem(text = { Text("ℹ ข้อมูลไฟล์") }, onClick = { menu = false; model.fileInfo(one) })
@@ -434,9 +463,26 @@ private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -
             if (item.isDir) {
                 if (t != null) Box(Modifier.fillMaxSize().background(Color(0x66000000)))
                 Icon(Icons.Filled.Folder, null, tint = Palette.Folder, modifier = Modifier.align(Alignment.Center).size(44.dp))
+                if (item.pinned) Text("📌", fontSize = 14.sp, modifier = Modifier.align(Alignment.TopStart).padding(5.dp))
                 Text("${item.count}", color = Color.White, fontSize = 11.sp,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp)
                         .background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+            } else if (t == null && item.text) {
+                // ไฟล์ข้อความ: แสดงข้อความต้นไฟล์เท่าที่ช่องพอใส่ (ถอดรหัสในหน่วยความจำเท่านั้น)
+                val snip by produceState(initialValue = model.snippetCached(item.id), item.id) { value = model.snippet(item.id) }
+                val s = snip
+                if (s.isNullOrBlank()) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(iconFor(item), null, tint = Palette.Muted, modifier = Modifier.size(36.dp))
+                    val ext = Mime.ext(item.name).uppercase().take(5)
+                    if (ext.isNotEmpty()) Text(ext, color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    Text(s, color = Palette.Fg.copy(alpha = 0.85f), fontSize = 9.sp, lineHeight = 11.sp, overflow = TextOverflow.Clip,
+                        modifier = Modifier.fillMaxSize().padding(6.dp))
+                    val ext = Mime.ext(item.name).uppercase().take(5)
+                    if (ext.isNotEmpty()) Text(ext, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                            .background(Color(0xAA000000), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp))
+                }
             } else if (t == null) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(iconFor(item), null, tint = Palette.Muted, modifier = Modifier.size(36.dp))

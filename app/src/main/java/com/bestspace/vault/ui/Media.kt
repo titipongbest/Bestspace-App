@@ -133,28 +133,46 @@ object Media {
     }
 
     /** ภาพย่อ: อ่านจากตู้ถ้ามี ไม่งั้นสร้างในหน่วยความจำแล้วเก็บแบบเข้ารหัส (.bst) – เหมือนแอปคอม */
+    /** คอมเมนต์ในภาพย่อ "dur=12.34;at=5.00" → แผนที่ key/value */
+    fun commentFields(c: String?): Map<String, Double> =
+        c?.split(';')?.mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1].toDoubleOrNull() } }
+            ?.filter { it.second != null }?.associate { it.first to it.second!! } ?: emptyMap()
+
     fun thumb(vault: Vault, fid: String): Pair<Bitmap, Double?>? {
+        val coverAt = (vault.entry(fid)["cover_at"] as? Number)?.toDouble()
         vault.readThumb(fid)?.let { jpeg ->
-            val dur = readComment(jpeg)?.takeIf { it.startsWith("dur=") }?.substring(4)?.toDoubleOrNull()
+            val f = commentFields(readComment(jpeg))
+            // ภาพปกวิดีโอที่เลือกไว้ (จากเครื่องไหนก็ได้) ไม่ตรงกับภาพย่อที่มี → สร้างใหม่จากเฟรมนั้น (ไม่ได้ = ใช้ของเดิม)
+            if (coverAt != null && (f["at"] == null || Math.abs(f["at"]!! - coverAt) > 0.05)) {
+                val fr = try { videoFrame(vault, fid, coverAt) } catch (_: Exception) { null }
+                if (fr != null) {
+                    java.util.Arrays.fill(jpeg, 0)
+                    val made = fitShort(fr.first, THUMB_SHORT) to fr.second
+                    saveThumb(vault, fid, made.first, made.second, coverAt)
+                    return made
+                }
+            }
             val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, mutableOpts())
             java.util.Arrays.fill(jpeg, 0)
-            if (b != null) return b to dur
+            if (b != null) return b to f["dur"]
         }
         val e = vault.entry(fid)
         val name = e["name"].asStr() ?: ""
         val mime = e["mime"].asStr() ?: ""
         val made: Pair<Bitmap, Double?> = when (Mime.kind(name, mime)) {
             "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
-            "video" -> videoFrame(vault, fid, null)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
+            "video" -> videoFrame(vault, fid, coverAt)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
             else -> return null
         }
-        saveThumb(vault, fid, made.first, made.second)
+        saveThumb(vault, fid, made.first, made.second, coverAt)
         return made
     }
 
-    fun saveThumb(vault: Vault, fid: String, b: Bitmap, dur: Double?) {
+    fun saveThumb(vault: Vault, fid: String, b: Bitmap, dur: Double?, at: Double? = null) {
         val small = fitShortCopy(b)
-        val jpeg = encodeJpeg(small, dur?.let { "dur=" + String.format(Locale.US, "%.2f", it) })
+        val c = listOfNotNull(dur?.let { "dur=" + String.format(Locale.US, "%.2f", it) },
+            at?.let { "at=" + String.format(Locale.US, "%.2f", it) }).joinToString(";").ifEmpty { null }
+        val jpeg = encodeJpeg(small, c)
         if (small !== b) wipeBitmap(small)
         try { vault.saveThumb(fid, jpeg) } catch (_: Exception) {}
         java.util.Arrays.fill(jpeg, 0)

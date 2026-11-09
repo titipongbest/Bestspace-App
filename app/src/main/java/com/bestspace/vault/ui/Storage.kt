@@ -241,6 +241,38 @@ object Storage {
         return vols.flatMap { v -> listOf("Pictures", "Movies", "Music", "DCIM").map { File(v, "$it/.thumbnails") } }.filter { it.isDirectory }
     }
 
+    /** ลบรายการของไฟล์/โฟลเดอร์ที่ลบไปแล้วออกจากฐานข้อมูลสื่อของระบบ
+     *  (ไม่งั้นแอป Files ของระบบ เช่น เมนู Downloads ยังโชว์ชื่อโฟลเดอร์ว่างๆ ค้างอยู่) */
+    @Suppress("DEPRECATION")
+    fun forgetMedia(ctx: Context, path: String) {
+        try {
+            ctx.contentResolver.delete(MediaStore.Files.getContentUri("external"), "${MediaStore.MediaColumns.DATA}=?", arrayOf(path))
+        } catch (_: Exception) {}
+        try { MediaScannerConnection.scanFile(ctx, arrayOf(path), null, null) } catch (_: Exception) {}
+    }
+
+    /** รายการค้างทั้งหมดในฐานข้อมูลสื่อ (ไฟล์/โฟลเดอร์จริงไม่อยู่แล้ว) → ลบออก คืนจำนวน
+     *  ข้ามรายการบน volume ที่ไม่ได้เสียบอยู่ (เช่น SD card ที่ถอดออก) */
+    @Suppress("DEPRECATION")
+    fun forgetMissingMedia(ctx: Context): Int {
+        val gone = ArrayList<String>()
+        try {
+            ctx.contentResolver.query(MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.MediaColumns.DATA),
+                null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val p = c.getString(0) ?: continue
+                    val f = File(p)
+                    if (!f.exists() && volumeRootOf(f)?.isDirectory == true) gone.add(p)
+                }
+            }
+        } catch (_: Exception) {}
+        var n = 0
+        for (p in gone) n += try {
+            ctx.contentResolver.delete(MediaStore.Files.getContentUri("external"), "${MediaStore.MediaColumns.DATA}=?", arrayOf(p))
+        } catch (_: Exception) { 0 }
+        return n
+    }
+
     fun wipeAllSystemThumbs(): Int {
         var n = 0
         for (d in systemThumbDirs()) d.walkBottomUp().forEach { f -> if (f.isFile) { Vault.secureDelete(f); n++ } }

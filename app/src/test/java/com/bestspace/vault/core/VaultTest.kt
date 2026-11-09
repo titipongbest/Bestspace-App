@@ -46,6 +46,62 @@ class VaultTest {
         try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
     }
 
+    @Test fun keyfileReadFromRememberedLocation() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        val kf = v.create("pass-1234", useKeyfile = true)!!
+        val fp = v.keyfileFp()!!
+        val usb = File(dir, "usb").apply { mkdirs() }
+        val moved = File(usb, "my.key"); assertTrue(kf.renameTo(moved))   // ไม่มีสำเนาข้างตู้แล้ว
+        v.lock()
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+        v.keyLocator = { f -> if (f == fp) Keyfiles.read(moved) else null }
+        v.unlock("pass-1234")
+        assertNotNull(v.keySecret()); assertEquals(fp, Keyfiles.fp(v.keySecret()!!))
+        v.lock()
+        moved.delete()                                                  // ถอดแฟลชไดรฟ์ / ไม่มีเน็ต
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+        v.keyLocator = { ByteArray(32) { 7 } }                          // กุญแจผิด = ไม่รับ
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+        v.keyLocator = { throw java.io.IOException("offline") }
+        try { v.unlock("pass-1234"); fail() } catch (e: KeyfileMissing) {}
+    }
+
+    @Test fun folderPinSurvivesReopen() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        v.create("pass-1234", useKeyfile = false)
+        val a = v.createFolder("A", null); val b = v.createFolder("B", null)
+        v.setFoldersPinned(listOf(b), true)
+        v.lock(); v.unlock("pass-1234")
+        assertEquals(true, (v.folders()[b] as Map<*, *>)["pinned"])
+        assertEquals(null, (v.folders()[a] as Map<*, *>)["pinned"])
+        v.setFoldersPinned(listOf(b), false)
+        v.lock(); v.unlock("pass-1234")
+        assertEquals(null, (v.folders()[b] as Map<*, *>)["pinned"])
+        v.lock()
+    }
+
+    @Test fun detectsIndexRollback() {
+        val dir = tmp()
+        val store = GenStore(File(dir, "cfg/seen.json"))
+        fun open() = Vault(File(dir, ".bestspace"), null).also { it.genStore = store }
+        var v = open(); v.create("pass-1234", useKeyfile = false)
+        val a = v.addFile(ByteArrayInputStream("A".toByteArray()), "a.txt", "text/plain", null)
+        val idx = File(dir, ".bestspace/index.enc"); val old = idx.readBytes()      // คลาวด์เก็บฉบับเก่าไว้
+        v.addFile(ByteArrayInputStream("B".toByteArray()), "b.txt", "text/plain", null)
+        v.deleteMany(listOf(a), emptyList()); v.lock()
+        v = open(); v.unlock("pass-1234"); assertEquals(null, v.rollback); v.lock()
+        idx.writeBytes(old)                                                       // ย้อนเวอร์ชัน
+        v = open(); v.unlock("pass-1234"); val rb = v.rollback!!; assertTrue(rb.first < rb.second); v.lock()
+        v = open(); v.unlock("pass-1234"); assertEquals(null, v.rollback)            // เตือนครั้งเดียว
+        v.addFile(ByteArrayInputStream("C".toByteArray()), "c.txt", "text/plain", null); v.lock()
+        v = open(); v.unlock("pass-1234"); assertEquals(null, v.rollback); v.lock()
+        val (m, _) = Vault.mergeIndex(linkedMapOf("gen" to 3L, "vid" to "b"), linkedMapOf("gen" to 9L, "vid" to "a"))
+        assertEquals(9L, m["gen"]); assertEquals("a", m["vid"])
+        val w = Vault(File(dir, ".bestspace"), null); w.unlock("pass-1234"); assertEquals(null, w.rollback)   // ไม่ตั้ง store = ไม่ตรวจ
+    }
+
     @Test fun deleteLeavesTombstone() {
         val dir = tmp()
         val v = Vault(File(dir, ".bestspace"), null)
@@ -200,5 +256,60 @@ class VaultTest {
         assertEquals("ภาพ", v.folders()[v.parentOf(fid)].asMap()["name"])
         val expect = ByteArray(256 * 9000) { it.toByte() }
         v.openReader(fid).use { assertArrayEquals(expect, it.asInputStream().readBytes()) }
+    }
+
+    /** นำเข้า .bsx เดิมซ้ำหลังลบ: ต้องได้รหัสไฟล์ใหม่ (ไม่ติด tombstone → ไม่หายเองตอนรวมดัชนีกับเครื่องอื่น)
+     *  และคีย์ของไฟล์ในตู้ต้องไม่ใช่คีย์ของผู้ส่ง */
+    @Test fun reimportedShareSurvivesTombstoneMerge() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), null)
+        v.create("pass-1234", useKeyfile = false)
+        val data = ByteArray(Vault.CHUNK + 4321) { (it * 7).toByte() }
+        val src = v.addFile(ByteArrayInputStream(data), "clip.mp4", null, null)
+        val bsx = java.io.ByteArrayOutputStream().also { v.exportShare(src, it, "share-pw-1") }.toByteArray()
+        try { v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null); fail() } catch (e: VaultException) {}  // ต้นฉบับยังอยู่
+        v.deleteMany(listOf(src), emptyList())
+        val a = v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null)
+        assertTrue(a != src)
+        try { v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null); fail() } catch (e: VaultException) {}  // ซ้ำ
+        v.deleteMany(listOf(a), emptyList())
+        val b = v.importShare(bsx.inputStream(), "x.bsx", "share-pw-1", null)
+        assertTrue(b != src && b != a)
+        assertArrayEquals(data, v.readBytes(b))
+        // รวมกับดัชนีของ "อีกเครื่อง" ที่มี tombstone ของไฟล์เดิม → ไฟล์ที่นำเข้าใหม่ต้องยังอยู่
+        @Suppress("UNCHECKED_CAST")
+        val other = Json.obj(Json.write(v.index!!)).also { it["files"] = linkedMapOf<String, Any?>() }
+        val (merged, _) = Vault.mergeIndex(Json.obj(Json.write(v.index!!)), other)
+        assertTrue(merged["files"].asMap().containsKey(b))
+        assertTrue(v.filesDir.listFiles()!!.none { it.name.endsWith(".tmp") })
+    }
+
+    /** นำเข้าจำนวนมาก: ลงดัชนีทีละชุด – ชุดที่ยังไม่ลงดัชนีตอนดับ ถูกเก็บกวาด, ชุดที่ลงแล้วอยู่ครบ */
+    @Test fun batchedCommitAndInterruptedBatch() {
+        val dir = tmp()
+        val root = File(dir, ".bestspace")
+        val j = Journal(File(dir, "cfg/jobs.json"))
+        val v = Vault(root, null).also { it.journal = j }
+        v.create("pass-1234", useKeyfile = false)
+        val batch = (0 until 40).map { v.encryptPending(ByteArrayInputStream("f$it".toByteArray()), "f$it.txt", null, null) }
+        assertEquals(40, j.entries().size)
+        val before = v.indexFile.lastModified()
+        v.commitPending(batch)
+        assertTrue(j.entries().isEmpty())
+        assertEquals(40, v.files().size)
+        assertArrayEquals("f7".toByteArray(), v.readBytes(batch[7].fid))
+        // ชุดที่สองเข้ารหัสแล้วแต่ "ดับ" ก่อนลงดัชนี (จำลอง: งานของโปรเซสเก่า)
+        val lost = (0 until 5).map { v.encryptPending(ByteArrayInputStream("g$it".toByteArray()), "g$it.txt", null, null) }
+        val stale = j.entries()
+        v.lock()
+        val v2 = Vault(root, null).also { it.journal = j }
+        // งานใน journal เป็นของโปรเซสนี้ (live) → จำลองว่าเป็นของโปรเซสเก่า: ลบออก (ล้างสถานะ live) แล้วเขียนกลับ
+        stale.keys.forEach { j.remove(it) }
+        j.file.writeText(Json.write(LinkedHashMap<String, Any?>(stale)))
+        v2.unlock("pass-1234")
+        assertEquals(5, v2.recoverInterrupted())
+        assertEquals(40, v2.files().size)
+        lost.forEach { assertTrue(!v2.blob(it.fid).exists()) }
+        assertTrue(before <= v2.indexFile.lastModified())
     }
 }

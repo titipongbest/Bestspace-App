@@ -32,6 +32,10 @@ class MainActivity : ComponentActivity(), Bridge {
     override fun onCreate(savedInstanceState: Bundle?) {
         // FLAG_SECURE: ห้ามแคปหน้าจอ/อัดหน้าจอ และภาพในหน้า "แอปล่าสุด" เป็นสีดำ
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        // Android 12+: ซ่อนหน้าต่างลอยของแอปอื่นขณะแอปนี้อยู่บนจอ (กันแอปอื่นวางหน้าต่างใสทับเพื่อดักการแตะ/รหัสผ่าน)
+        if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
+        // Android 13+: ไม่เก็บภาพหน้าจอของแอปไว้ใช้ในหน้า "แอปล่าสุด" เลย (เสริม FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),

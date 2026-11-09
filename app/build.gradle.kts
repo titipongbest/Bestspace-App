@@ -8,7 +8,9 @@ plugins {
 
 // กุญแจเซ็นแอป: CI อ่านจาก GitHub Secrets (ไม่มี = ใช้ debug key สำหรับทดสอบ)
 val ksFile = file("release.jks")
-val hasReleaseKey = ksFile.exists() && System.getenv("KEYSTORE_PASSWORD") != null
+// secret ที่ไม่ได้ตั้งจะถูกส่งมาเป็นข้อความว่าง ("") ไม่ใช่ null → ถือว่าไม่ได้ตั้ง
+fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+val hasReleaseKey = ksFile.exists() && env("KEYSTORE_PASSWORD") != null
 
 android {
     namespace = "com.bestspace.vault"
@@ -19,7 +21,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

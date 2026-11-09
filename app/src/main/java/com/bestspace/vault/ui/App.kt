@@ -110,7 +110,7 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
         }
         val jv = model.jobView
-        if (model.busy != null && jv != null) JobOverlay(jv)
+        if (model.busy != null && jv != null) JobOverlay(jv, model.cancelRequested, model::cancelJob)
         else model.busy?.let { BusyOverlay(it, model.progress) }
         if (model.blind) BlindOverlay(jv)
     }
@@ -150,7 +150,7 @@ private fun BusyOverlay(label: String, progress: Float) {
 
 /** แถบความคืบหน้างานนำเข้า/ส่งออก: รวมทั้งงาน + ไฟล์ปัจจุบัน + เวลาที่เหลือ */
 @Composable
-private fun JobOverlay(j: JobView) {
+private fun JobOverlay(j: JobView, cancelling: Boolean, onCancel: () -> Unit) {
     Box(
         Modifier.fillMaxSize().background(Color(0xE6000000))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
@@ -172,6 +172,11 @@ private fun JobOverlay(j: JobView) {
             Text("⚠ อย่าปิดแอปจนกว่าจะเสร็จ – จอจะไม่ดับเองระหว่างทำงาน\n" +
                 "ถ้าถูกขัดจังหวะ (แบตหมด/แอปถูกปิด) ไฟล์ที่ทำเสร็จแล้วไม่เสียหาย และไฟล์ที่ค้างครึ่งทางจะถูกเก็บกวาดให้อัตโนมัติ",
                 color = Palette.Warn, fontSize = 12.sp)
+            Spacer(Modifier.height(18.dp))
+            // ยกเลิก: หยุดที่ไฟล์ปัจจุบัน – ไฟล์ที่เสร็จแล้วคงไว้, ไฟล์ที่ค้างครึ่งทางถูกลบทิ้ง, ต้นฉบับของไฟล์ที่ยังไม่ได้ทำไม่ถูกแตะ
+            OutlinedButton(onClick = onCancel, enabled = !cancelling, modifier = Modifier.align(Alignment.End)) {
+                Text(if (cancelling) "กำลังยกเลิก…" else "ยกเลิก")
+            }
         }
     }
 }
@@ -334,6 +339,7 @@ private fun ClearDialog(a: AskClear) {
     var tmp by remember(a) { mutableStateOf(true) }
     var quit by remember(a) { mutableStateOf(false) }
     var sys by remember(a) { mutableStateOf(false) }
+    var ghosts by remember(a) { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = { a.result.complete(null) },
         title = { Text("🧹 ล้างแคชและร่องรอย") },
@@ -345,13 +351,15 @@ private fun ClearDialog(a: AskClear) {
                 Opt(sys, { sys = it }, "ภาพย่อทั้งหมดที่ระบบเก็บไว้ (Pictures/Movies/DCIM/.thumbnails)",
                     "รวมภาพย่อของรูป/วิดีโอต้นฉบับที่เคยเปิดดูก่อนนำเข้าตู้ – ระบบจะสร้างใหม่เองเมื่อจำเป็น " +
                         "(ภาพย่อในแอปแกลเลอรีของผู้ผลิต/Google Photos แอปนี้เข้าไม่ถึง)")
+                Opt(ghosts, { ghosts = it }, "ชื่อไฟล์/โฟลเดอร์ที่ลบไปแล้วแต่ยังค้างในแอป Files ของระบบ",
+                    "เช่น โฟลเดอร์ที่นำเข้าแล้วลบต้นฉบับ แต่ยังเห็นชื่อในเมนู Downloads – ลบแค่รายการในฐานข้อมูลสื่อของระบบ ไม่แตะไฟล์ที่ยังอยู่")
                 Opt(quit, { quit = it }, "ล็อคและปิดแอปหลังล้าง",
                     "ล้างหน่วยความจำได้หมดจดที่สุด – ระบบคืนหน่วยความจำทั้งหมดของแอป")
             }
         },
         confirmButton = {
             Button(onClick = {
-                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (sys) add("systhumbs"); if (quit) add("quit") })
+                a.result.complete(buildSet { if (mem) add("mem"); if (tmp) add("tmp"); if (sys) add("systhumbs"); if (ghosts) add("ghosts"); if (quit) add("quit") })
             }) { Text("ล้างเลย") }
         },
         dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },

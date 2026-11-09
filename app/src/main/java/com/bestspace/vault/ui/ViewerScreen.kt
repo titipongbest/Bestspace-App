@@ -8,6 +8,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -204,12 +207,15 @@ private fun clampOffset(o: Offset, size: IntSize, s: Float): Offset {
 }
 
 /** แตะ = ซ่อน/แสดงแถบควบคุม • แตะสองครั้ง = ซูม 2.5 เท่าตรงจุดที่แตะ / กลับพอดีจอ • สองนิ้ว = ซูม • ลาก (ตอนซูม) = เลื่อน */
-fun Modifier.zoomGestures(z: ZoomState, onTap: () -> Unit, onZoom: (Boolean) -> Unit): Modifier = this
+/** onDoubleTap: ถ้าระบุ แตะสองครั้งจะเรียกอันนี้แทนการซูม (วิดีโอ = เล่น/หยุด) – ยังซูมด้วยสองนิ้วได้ */
+fun Modifier.zoomGestures(z: ZoomState, onTap: () -> Unit, onZoom: (Boolean) -> Unit,
+                          onDoubleTap: (() -> Unit)? = null): Modifier = this
     .pointerInput(z) {
         detectTapGestures(
             onTap = { onTap() },
             onDoubleTap = { p ->
-                if (z.scale > 1f) { z.scale = 1f; z.offset = Offset.Zero; onZoom(false) }
+                if (onDoubleTap != null) onDoubleTap()
+                else if (z.scale > 1f) { z.scale = 1f; z.offset = Offset.Zero; onZoom(false) }
                 else {
                     val s = 2.5f
                     z.scale = s
@@ -288,6 +294,9 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
         return
     }
+    // วิดีโอ: แสดงภาพปกเต็มจอก่อน – ยังไม่สร้างตัวเล่น/ไม่ถอดรหัสวิดีโอจนกว่าจะกดปุ่มเล่น
+    var started by remember(e.id) { mutableStateOf(e.kind != "video") }
+    if (!started) { VideoPoster(model, e, onPlay = { started = true }, onTap = onTap); return }
     val ctx = LocalContext.current
     val view = LocalView.current
     val player = remember(e.id) { PlayerFactory.create(ctx, e.id) { model.vault.openReader(e.id) } }
@@ -333,10 +342,17 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
     }
     LaunchedEffect(playing) { view.keepScreenOn = playing }
+    val playPause: () -> Unit = {
+        when {
+            ended -> { player.seekTo(0); player.play() }
+            playing -> player.pause()
+            else -> player.play()
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (isVideo) {
-            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom, onDoubleTap = { if (!ended) playPause() }), contentAlignment = Alignment.Center) {
                 val ar = if (vw > 0 && vh > 0) (vw * par / vh).coerceIn(0.1f, 10f) else 16f / 9f
                 AndroidView(
                     factory = { c -> TextureView(c).also { tv -> player.setVideoTextureView(tv) } },
@@ -349,6 +365,13 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 Icon(iconFor(e), null, tint = Palette.Accent, modifier = Modifier.size(96.dp))
                 Spacer(Modifier.height(12.dp))
                 Text(e.name, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
+            }
+        }
+        // วิดีโอจบ → ค้างไว้ที่เฟรมสุดท้าย ไม่เล่นซ้ำเอง ให้ผู้ใช้กดปุ่มวนซ้ำเอง
+        if (isVideo && ended && err == null) {
+            Box(Modifier.align(Alignment.Center).size(88.dp).clip(CircleShape).background(Color(0x99000000))
+                .clickable { player.seekTo(0); player.play() }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Replay, "เล่นซ้ำ", tint = Color.White, modifier = Modifier.size(52.dp))
             }
         }
         err?.let {
@@ -370,21 +393,15 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     Text("${Media.fmtDuration(shown / 1000.0)} / ${Media.fmtDuration(dur / 1000.0)}", color = Color.White, fontSize = 12.sp)
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = { player.seekTo((pos - 10_000).coerceAtLeast(0)) }) { Icon(Icons.Filled.Replay10, "ย้อน 10 วิ", tint = Color.White) }
-                    IconButton(onClick = {
-                        when {
-                            ended -> { player.seekTo(0); player.play() }
-                            playing -> player.pause()
-                            else -> player.play()
-                        }
-                    }) {
+                    IconButton(onClick = playPause, modifier = Modifier.size(64.dp)) {   // ปุ่มใหญ่ กดง่าย
                         Icon(if (ended) Icons.Filled.Replay else if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            "เล่น/หยุด", tint = Color.White, modifier = Modifier.size(32.dp))
+                            "เล่น/หยุด", tint = Color.White, modifier = Modifier.size(44.dp))
                     }
                     IconButton(onClick = { player.seekTo(if (dur > 0) minOf(dur, pos + 10_000) else pos + 10_000) }) {
                         Icon(Icons.Filled.Forward10, "ข้าม 10 วิ", tint = Color.White)
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f }) {
+                    if (!isVideo) IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f }) {   // วิดีโอ: ไม่มีปุ่มเสียง
                         Icon(if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, "เสียง", tint = Color.White)
                     }
                     if (isVideo) {
@@ -400,6 +417,23 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     }
                 }
             }
+        }
+    }
+}
+
+/** ภาพปกวิดีโอ (ภาพย่อเดียวกับในแกลเลอรี – ถอดรหัสในหน่วยความจำ) + ปุ่มเล่นตรงกลาง */
+@Composable
+private fun VideoPoster(model: VaultModel, e: Item, onPlay: () -> Unit, onTap: () -> Unit) {
+    val thumb by produceState(initialValue = model.thumbCached(e.id), e.id, model.thumbEpoch) {
+        value = model.thumb(e.id)
+    }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
+        val t = thumb
+        if (t != null) Image(t.image, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        else Icon(iconFor(e), null, tint = Palette.Muted, modifier = Modifier.size(64.dp).offset(y = 72.dp))
+        Box(Modifier.size(88.dp).clip(CircleShape).background(Color(0x99000000)).clickable { onPlay() },
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.PlayArrow, "เล่น", tint = Color.White, modifier = Modifier.size(56.dp))
         }
     }
 }
