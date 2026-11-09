@@ -1,5 +1,6 @@
 package com.bestspace.vault.ui
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.PaddingValues
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -245,6 +247,8 @@ private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit
     var show by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { keyboard?.hide() }     // สลับมาจากโหมดคีย์บอร์ด → ปิดคีย์บอร์ดที่ค้างอยู่
+    val view = LocalView.current
+    val tap = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }   // สั่นเบาๆ ตอนกดแป้น (ไม่ต้องขอสิทธิ์เพิ่ม)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("รหัสผ่าน", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -264,8 +268,9 @@ private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit
                     Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(12.dp))
                         .background(if (k == "✓") Palette.Accent else Palette.Panel)
                         .combinedClickable(enabled = enabled,
-                            onLongClick = { if (k == "⌫") onChange("") },
+                            onLongClick = { if (k == "⌫") { tap(); onChange("") } },
                             onClick = {
+                                tap()
                                 when (k) {
                                     "⌫" -> onChange(value.dropLast(1))
                                     "✓" -> onDone()
