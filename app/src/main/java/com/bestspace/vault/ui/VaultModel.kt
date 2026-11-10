@@ -107,8 +107,6 @@ interface Bridge {
     fun openTree()
     fun createDoc(name: String)
     fun start(intent: Intent)
-    /** activity สำหรับ BiometricPrompt */
-    fun activity(): androidx.fragment.app.FragmentActivity?
 }
 
 class Reporter(private val m: VaultModel) {
@@ -685,81 +683,6 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             enterMain()
             return@flow
         }
-        afterUnlock(lo)
-    }
-
-    // ================================================================== ลายนิ้วมือ
-    /** เพิ่ม 1 ทุกครั้งที่เปิด/ปิดลายนิ้วมือ – ให้หน้าจอวาดใหม่ */
-    var bioTick by mutableIntStateOf(0)
-    fun bioAvailable() = Bio.available(app)
-    fun bioEnrolled(dir: java.io.File = vaultDir): Boolean = bioTick >= 0 && Bio.enrolled(app, dir)
-
-    fun enableBio() = flow {
-        val act = bridge?.activity() ?: return@flow
-        if (!Bio.available(app)) { show(AskInfo("ลายนิ้วมือ", "เครื่องนี้ยังไม่ได้ตั้งลายนิ้วมือ (หรือไม่รองรับแบบปลอดภัย)\nตั้งในการตั้งค่าของเครื่องก่อน แล้วลองใหม่")); return@flow }
-        if (!show(AskConfirm("ปลดล็อคด้วยลายนิ้วมือ",
-                "เปิดตู้นี้ด้วยลายนิ้วมือแทนการพิมพ์รหัสผ่าน?\n\n" +
-                "• กุญแจของตู้ถูกห่อด้วยกุญแจในฮาร์ดแวร์ของเครื่อง (Android Keystore) ที่ใช้ได้เฉพาะหลังสแกนนิ้วผ่าน\n" +
-                "• ใช้ได้เฉพาะเครื่องนี้ – คัดลอกตู้ไปเครื่องอื่นยังต้องใช้รหัสผ่าน (+ไฟล์กุญแจ)\n" +
-                "• เพิ่ม/ลบลายนิ้วมือในเครื่อง หรือเปลี่ยนรหัสตู้ = ปิดให้อัตโนมัติ ต้องใส่รหัสแล้วเปิดใหม่\n" +
-                "• ⚠ ทุกนิ้วที่ลงทะเบียนในเครื่องเปิดตู้ได้ (รวมนิ้วของคนอื่นถ้าเคยเพิ่มไว้)\n" +
-                "• ยังต้องจำรหัสผ่านไว้เสมอ", "เปิดใช้"))) return@flow
-        val c = Bio.encryptCipher()
-        val res = Bio.prompt(act, "เปิดใช้ลายนิ้วมือ", "สแกนนิ้วเพื่อยืนยัน", "ยกเลิก", c)
-        if (res is Bio.Result.Error) { show(AskInfo("ลายนิ้วมือ", res.msg)); return@flow }
-        val ok = res as? Bio.Result.Ok ?: return@flow
-        val cipher = ok.cipher ?: return@flow
-        val m = vault.masterCopy()
-        try {
-            val ct = cipher.doFinal(m)
-            Bio.save(app, vault.root, cipher.iv, ct, vault.masterTag())
-        } finally { Crypto.wipe(m) }
-        bioTick++
-        notice = "👆 เปิดตู้ด้วยลายนิ้วมือได้แล้ว"
-    }
-
-    fun disableBio() {
-        Bio.clear(app, vault.root)
-        bioTick++
-        notice = "ปิดการปลดล็อคด้วยลายนิ้วมือแล้ว"
-    }
-
-    /** ตู้ถูกหมุน master key บนเครื่องนี้ (เปลี่ยนรหัส/เพิ่มไฟล์กุญแจ) → ลายนิ้วมือเดิมใช้ไม่ได้ */
-    private fun bioInvalidate(): String {
-        if (!Bio.enrolled(app, vault.root)) return ""
-        Bio.clear(app, vault.root); bioTick++
-        return "\n• ปิดการปลดล็อคด้วยลายนิ้วมือแล้ว (กุญแจตู้เปลี่ยน) – เปิดใหม่ได้ที่เมนู ⋮"
-    }
-
-    /** หน้าใส่รหัสตู้: ปุ่มลายนิ้วมือ */
-    fun unlockBio() = flow {
-        if (busy != null || vault.isUnlocked) return@flow
-        val act = bridge?.activity() ?: return@flow
-        val e = Bio.load(app, vaultDir) ?: return@flow
-        val stale: (String) -> Unit = { why -> Bio.clear(app, vaultDir); bioTick++; unlockMsg = why }
-        if (try { vault.masterTag() != e.tag } catch (_: Exception) { true }) {
-            stale("รหัสผ่านของตู้ถูกเปลี่ยน (อาจจากเครื่องอื่น) – ใส่รหัสผ่าน แล้วเปิดลายนิ้วมือใหม่ที่เมนู ⋮"); return@flow
-        }
-        val c = try { Bio.decryptCipher(e.iv) } catch (_: Exception) {
-            stale("ลายนิ้วมือในเครื่องมีการเปลี่ยนแปลง – ใส่รหัสผ่าน แล้วเปิดลายนิ้วมือใหม่ที่เมนู ⋮"); return@flow
-        }
-        val res = Bio.prompt(act, "เปิดตู้", null, "ใช้รหัสผ่าน", c)
-        if (res is Bio.Result.Error) { unlockMsg = res.msg; return@flow }
-        val cipher = (res as? Bio.Result.Ok)?.cipher ?: return@flow
-        val m = try { cipher.doFinal(e.ct) } catch (_: Exception) {
-            stale("ใช้ลายนิ้วมือไม่ได้ – ใส่รหัสผ่าน แล้วเปิดลายนิ้วมือใหม่ที่เมนู ⋮"); return@flow
-        }
-        unlockMsg = null
-        val ok = try {
-            task("กำลังปลดล็อค…") { vault.unlockWithMaster(m); true }
-        } catch (ex: Exception) {
-            stale("เปิดตู้ด้วยลายนิ้วมือไม่ได้ – ใส่รหัสผ่าน แล้วเปิดลายนิ้วมือใหม่ที่เมนู ⋮"); false
-        } finally { Crypto.wipe(m) }
-        if (ok) afterUnlock(lockout())
-    }
-
-    /** หลังปลดล็อคตู้จริงสำเร็จ (ด้วยรหัสผ่าน หรือ ลายนิ้วมือ) */
-    private suspend fun afterUnlock(lo: Lockout) {
         val report = task("ตรวจไฟล์ขัดแย้งจากคลาวด์…") { try { vault.mergeConflicts() } catch (e: Exception) { null } }
         // ไฟล์ที่เข้ารหัสค้างจากงานนำเข้าที่ถูกขัดจังหวะครั้งก่อน (ยังไม่ได้ลงดัชนี) → เก็บกวาด
         val recovered = task("ตรวจงานที่ค้างจากครั้งก่อน…") { try { vault.recoverInterrupted() } catch (e: Exception) { 0 } }
@@ -772,7 +695,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     "เปิดพร้อมกันได้ – แอปจะรวมรายการไฟล์ให้อัตโนมัติ แต่ถ้าคลาวด์ยังซิงก์ไม่ทัน อาจเกิดไฟล์ขัดแย้ง\n" +
                     "แนะนำ: ล็อคตู้ที่นั่นก่อน แล้วรอให้ซิงก์เสร็จ (ถ้าเครื่องนั้นปิดไปแล้ว ป้ายนี้จะหมดอายุเองใน 5 นาที)\n\nเปิดต่อเลยไหม?",
                 "เปิดต่อ", "ยกเลิก", danger = true))
-            if (!go) { vault.lock(); unlockMsg = "ยังไม่ได้เปิดตู้ – ล็อคตู้ที่เครื่องอื่นก่อน แล้วลองใหม่"; return }
+            if (!go) { vault.lock(); unlockMsg = "ยังไม่ได้เปิดตู้ – ล็อคตู้ที่เครื่องอื่นก่อน แล้วลองใหม่"; return@flow }
         }
         val st = lo.succeeded()
         refreshWait()
@@ -898,7 +821,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             try { "ok" to vault.addKeyfile(pw) { rep.frac(it) } } catch (e: WrongPassword) { "wrong" to null }
         }
         if (r.first == "wrong") wrongInSession()
-        notice = "🔑 ตู้นี้ใช้ไฟล์กุญแจแล้ว" + bioInvalidate().replace("\n•", " •")
+        notice = "🔑 ตู้นี้ใช้ไฟล์กุญแจแล้ว"
         promptKeyBackup(r.second ?: vault.keyfilePath(), first = r.second != null)
     }
 
@@ -928,7 +851,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         if (!ok) wrongInSession()
         show(AskInfo("เปลี่ยนรหัสผ่าน", "เปลี่ยนรหัสผ่านแล้ว\n\n• master key ถูกเปลี่ยนใหม่ และ vault.json / index.enc เดิมถูกเขียนทับก่อนแทนที่\n" +
             "• สำเนาตู้ที่เคยสำรอง/ซิงก์ไว้ก่อนหน้านี้ ยังเปิดได้ด้วยรหัสเดิม – ถ้ารหัสเดิมรั่ว ให้ลบสำเนาเก่าเหล่านั้นด้วย\n" +
-            "• ถ้าใช้ตู้นี้บนเครื่องอื่นผ่านคลาวด์ เครื่องนั้นต้องล็อคแล้วเปิดใหม่ด้วยรหัสใหม่" + bioInvalidate()))
+            "• ถ้าใช้ตู้นี้บนเครื่องอื่นผ่านคลาวด์ เครื่องนั้นต้องล็อคแล้วเปิดใหม่ด้วยรหัสใหม่"))
     }
 
     private suspend fun askNewPassword(title: String, label: String): String? {

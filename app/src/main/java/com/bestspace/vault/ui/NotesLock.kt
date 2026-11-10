@@ -218,7 +218,7 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
     val bio = act != null && NotesLockStore.bio(ctx) && Bio.available(ctx)
     val scan: () -> Unit = {
         if (bio && !checking) scope.launch {
-            when (val r = Bio.prompt(act!!, "โน้ต", "สแกนนิ้วเพื่อเปิดโน้ต", "ใช้รหัส", null)) {
+            when (val r = Bio.prompt(act!!, "โน้ต", "สแกนนิ้วเพื่อเปิดโน้ต", "ใช้รหัส")) {
                 is Bio.Result.Ok -> { msg = null; onUnlocked() }
                 is Bio.Result.Error -> msg = r.msg
                 else -> {}
@@ -318,7 +318,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
                             if (bioOn) "เปิดอยู่ – แตะเพื่อปิด" else "ใช้ลายนิ้วมือแทนการพิมพ์รหัส") {
                             if (bioOn) { NotesLockStore.setBio(ctx, false); bioOn = false; info = "ปิดลายนิ้วมือแล้ว" }
                             else scope.launch {
-                                when (val r = Bio.prompt(act, "ลายนิ้วมือ", "สแกนนิ้วเพื่อยืนยัน", "ยกเลิก", null)) {
+                                when (val r = Bio.prompt(act, "ลายนิ้วมือ", "สแกนนิ้วเพื่อยืนยัน", "ยกเลิก")) {
                                     is Bio.Result.Ok -> { NotesLockStore.setBio(ctx, true); bioOn = true; info = "✓ เปิดโน้ตด้วยลายนิ้วมือได้แล้ว" }
                                     is Bio.Result.Error -> info = r.msg
                                     else -> {}

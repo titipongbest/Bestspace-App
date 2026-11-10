@@ -467,25 +467,6 @@ class Vault(val root: File, val keyDir: File?) {
         }
     }
 
-    /**
-     * ปลดล็อคด้วยลายนิ้วมือ: แอปเก็บ master key ที่ห่อด้วยกุญแจใน Android Keystore (ต้องสแกนนิ้วทุกครั้ง)
-     * masterCopy = สำเนา master (ตอนเปิดใช้) • masterTag = ลายเซ็นของ master ที่ห่ออยู่ใน vault.json
-     *   (เปลี่ยนรหัส/เพิ่มไฟล์กุญแจ/หมุน master จากเครื่องอื่น → tag เปลี่ยน → ต้องเปิดใช้ลายนิ้วมือใหม่)
-     */
-    @Synchronized fun masterCopy(): ByteArray = master?.copyOf() ?: throw VaultException("ตู้ล็อคอยู่")
-
-    fun masterTag(): String {
-        val m = meta()["master"].asMap()
-        return Crypto.hex(Crypto.sha256(("${m["nonce"].asStr()}|${m["ct"].asStr()}").toByteArray()))
-    }
-
-    fun unlockWithMaster(m: ByteArray) {
-        synchronized(this) {
-            master = m.copyOf()
-            try { loadIndex() } catch (e: Exception) { lock(); throw e }
-        }
-    }
-
     @Synchronized fun lock() {
         Crypto.wipe(master)
         master = null

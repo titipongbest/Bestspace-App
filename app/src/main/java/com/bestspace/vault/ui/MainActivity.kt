@@ -42,6 +42,7 @@ class MainActivity : FragmentActivity(), Bridge {
         )
         super.onCreate(savedInstanceState)
         model.bridge = this
+        Bio.purgeVaultLeftovers(this)       // ตู้จริงห้ามใช้ลายนิ้วมือ – ลบของที่ v1.0.71 อาจเก็บไว้
         // เพิ่งเปิดใหม่หลังล็อค: แสดงเหตุผลที่ล็อค (เช่น ไม่มีการใช้งาน) ที่หน้าใส่รหัส
         intent?.getStringExtra(RestartActivity.EXTRA_MSG)?.let { if (model.unlockMsg == null) model.unlockMsg = it }
         setContent { BestSpaceTheme { App(model, ::requestAccess) } }
@@ -110,5 +111,4 @@ class MainActivity : FragmentActivity(), Bridge {
     override fun openTree() = openTreeL.launch(null)
     override fun createDoc(name: String) = createL.launch(name)
     override fun start(intent: Intent) = startActivity(intent)
-    override fun activity(): FragmentActivity? = if (isFinishing || isDestroyed) null else this
 }
