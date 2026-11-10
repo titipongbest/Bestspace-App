@@ -5,7 +5,7 @@
 ตู้เข้ารหัสรูปแบบเดียวกับ BestSpace บนคอมทุกประการ – ตู้ที่สร้างบนคอมเปิดในมือถือได้ และตู้จากมือถือเปิดบนคอมได้
 (ทดสอบไขว้กับโปรแกรมบนคอมทุกฟังก์ชัน: เนื้อไฟล์, โฟลเดอร์, เปลี่ยนรหัส, ไฟล์กุญแจ, .bsx, ไฟล์ขัดแย้งจากคลาวด์, ตัวนับรหัสผิด)
 
-เวอร์ชันคอม (Windows/macOS/Linux, Python) อยู่ในโฟลเดอร์ [`pc/`](pc/README.md) – build เป็น `BestSpace-PC-<เลข>.exe` ลง Releases พร้อม APK
+เวอร์ชันคอม (Windows/macOS/Linux) อยู่ที่ repo [Bestspace-python](https://github.com/titipongbest/Bestspace-python) – ไฟล์ .exe อยู่ใน Releases ของ repo นั้น
 
 ## ตู้อยู่ที่ไหน
 - เริ่มต้น: `ที่เก็บข้อมูลหลัก/.bestspace` (`/storage/emulated/0/.bestspace`) – **ลบแอปแล้วตู้ยังอยู่** ติดตั้งใหม่แล้วเปิดตู้เดิมได้

@@ -1,4 +1,4 @@
-name: Build APK + PC exe
+name: Build APK
 
 on:
   push:
@@ -82,7 +82,7 @@ jobs:
           if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=apk-latest; else TAG=apk-features; fi
           gh release view $TAG >/dev/null 2>&1 || gh release create $TAG --prerelease --target "$GITHUB_SHA" --title "APK ล่าสุด ($TAG)" --notes "APK จาก build ล่าสุดของ $GITHUB_REF_NAME (แทนที่ทุกครั้ง)"
           gh release upload $TAG out/*.apk --clobber
-          for a in $(gh release view $TAG --json assets --jq '.assets[].name' | grep '\.apk$'); do
+          for a in $(gh release view $TAG --json assets --jq '.assets[].name'); do
             [ "$a" = "$(basename out/*.apk)" ] || gh release delete-asset $TAG "$a" -y
           done
           echo "::notice title=APK::ดาวน์โหลดได้ที่ Releases → $TAG → $(basename out/*.apk)"
@@ -93,49 +93,3 @@ jobs:
           name: BestSpace-apk
           path: out/*.apk
           retention-days: 14
-
-  # เวอร์ชันคอม (Windows): BestSpace.exe ไฟล์เดียว – วางใน release เดียวกับ APK
-  pc:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-        working-directory: pc
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
-
-      - name: Tests
-        run: |
-          python tests/test_core.py .
-          python tests/test_keyloc.py .
-          python tests/test_rollback.py .
-          python tests/test_notes.py .
-
-      - name: Build exe
-        run: |
-          pyinstaller --noconfirm --onefile --windowed --collect-all av --name BestSpace bestspace.py
-          mkdir -p out
-          cp dist/BestSpace.exe "out/BestSpace-PC-${GITHUB_RUN_NUMBER}.exe"
-          ls -la out
-
-      - name: Publish exe to Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=apk-latest; else TAG=apk-features; fi
-          gh release upload $TAG out/*.exe --clobber
-          for a in $(gh release view $TAG --json assets --jq '.assets[].name' | grep '\.exe$'); do
-            [ "$a" = "$(basename out/*.exe)" ] || gh release delete-asset $TAG "$a" -y
-          done
-          echo "::notice title=EXE::ดาวน์โหลดได้ที่ Releases → $TAG → $(basename out/*.exe)"
