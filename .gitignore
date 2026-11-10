@@ -11,3 +11,11 @@ captures/
 signing.txt
 # ไฟล์กุญแจของตู้
 *.key
+
+# PC (Python)
+__pycache__/
+*.pyc
+pc/.venv/
+pc/build/
+pc/dist/
+*.spec
