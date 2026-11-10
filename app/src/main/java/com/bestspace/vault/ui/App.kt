@@ -97,7 +97,11 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
     BackHandler(enabled = !model.decoy && model.gate != Gate.MAIN) { model.hideVault() }
     Box(Modifier.fillMaxSize().background(if (model.viewer != null) Palette.ViewBg else Palette.Bg)) {
         Box(if (model.fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (model.decoy && model.gate != Gate.MAIN) DecoyScreen(model::revealVault)
+            if (model.decoy && model.gate != Gate.MAIN) {
+                // ตั้งรหัสล็อคโน้ตไว้ → ต้องใส่รหัสก่อนเห็นหน้าโน้ต (ล็อคใหม่ทุกครั้งที่ออกจากแอป/ปิดจอ)
+                if (!model.notesOpen && NotesLockStore.isSet(LocalContext.current)) NotesLockScreen { model.notesOpen = true }
+                else DecoyScreen(model::revealVault, onLockNow = { model.notesOpen = false })
+            }
             else when (model.gate) {
                 Gate.PERMISSION -> PermissionScreen(requestAccess)
                 Gate.SETUP -> SetupScreen(model)

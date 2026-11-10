@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,22 +84,30 @@ object DecoyNotes {
     }
 }
 
-private object NoteColors {
+internal object NoteColors {
     val Bg = Color(0xFF1B1A17)
     val Card = Color(0xFF26241F)
     val Fg = Color(0xFFF1EDE4)
     val Muted = Color(0xFF9C968A)
     val Accent = Color(0xFFF2B33D)
     val OnAccent = Color(0xFF2A1F05)
+    val Danger = Color(0xFFE8786B)
 }
 
 @Composable
-fun DecoyScreen(onHold: () -> Unit) {
+fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
     val ctx = LocalContext.current
     val notes = remember { mutableStateListOf<DecoyNotes.Note>().apply { addAll(DecoyNotes.load(ctx)) } }
     var adding by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    val locked = remember(settings) { NotesLockStore.isSet(ctx) }
     val hold by rememberUpdatedState(onHold)
     fun persist() = DecoyNotes.save(ctx, notes.toList())
+
+    if (settings) {
+        NotesSettingsScreen(onClose = { settings = false }, onLockNow = { settings = false; onLockNow() })
+        return
+    }
 
     Box(Modifier.fillMaxSize().background(NoteColors.Bg)) {
         Column(Modifier.fillMaxSize()) {
@@ -113,6 +123,12 @@ fun DecoyScreen(onHold: () -> Unit) {
                     IconButton(onClick = { notes.removeAll { it.done }; persist() }) {
                         Icon(Icons.Filled.DeleteSweep, "ลบรายการที่เสร็จแล้ว", tint = NoteColors.Muted)
                     }
+                }
+                if (locked) IconButton(onClick = onLockNow) {
+                    Icon(Icons.Filled.Lock, "ล็อคโน้ต", tint = NoteColors.Muted)
+                }
+                IconButton(onClick = { settings = true }) {
+                    Icon(Icons.Filled.Settings, "ตั้งค่า", tint = NoteColors.Muted)
                 }
             }
             if (notes.isEmpty()) {
