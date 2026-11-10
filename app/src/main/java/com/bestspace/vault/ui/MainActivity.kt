@@ -7,7 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,7 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity(), Bridge {
+class MainActivity : FragmentActivity(), Bridge {
     private val model: VaultModel by viewModels()
 
     private val openMulti = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.pickResult(it) }
@@ -110,4 +110,5 @@ class MainActivity : ComponentActivity(), Bridge {
     override fun openTree() = openTreeL.launch(null)
     override fun createDoc(name: String) = createL.launch(name)
     override fun start(intent: Intent) = startActivity(intent)
+    override fun activity(): FragmentActivity? = if (isFinishing || isDestroyed) null else this
 }

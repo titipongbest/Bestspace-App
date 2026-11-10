@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SdStorage
@@ -192,6 +193,17 @@ fun UnlockScreen(model: VaultModel) {
                 textAlign = TextAlign.Center, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(8.dp))
+        // ลายนิ้วมือ (เปิดใช้ไว้ที่เมนู ⋮ ในตู้) – เด้งถามให้เองครั้งแรกที่เข้าหน้านี้
+        val bio = model.bioEnrolled() && model.bioAvailable()
+        var bioAsked by remember { mutableStateOf(false) }
+        LaunchedEffect(bio) { if (bio && !bioAsked) { bioAsked = true; delay(250); model.unlockBio() } }
+        if (bio) {
+            OutlinedButton(onClick = { model.unlockBio() }, enabled = model.busy == null,
+                modifier = Modifier.fillMaxWidth().height(48.dp).padding(bottom = 6.dp)) {
+                Icon(Icons.Filled.Fingerprint, null, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(6.dp))
+                Text("ใช้ลายนิ้วมือ")
+            }
+        }
         Button(onClick = { go() }, enabled = pw.isNotEmpty() && waitSec == 0L && model.busy == null,
             modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(if (waitSec > 0) "รออีก ${fmtWait(waitSec)}" else "ปลดล็อค")

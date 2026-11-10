@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Password
@@ -79,8 +80,14 @@ object NotesLockStore {
     } catch (_: Exception) { null }
 
     fun save(ctx: Context, s: PinLock.Stored) {
-        prefs(ctx).edit().clear().putString("salt", Crypto.b64(s.salt)).putString("hash", Crypto.b64(s.hash)).commit()
+        val bio = bio(ctx)
+        prefs(ctx).edit().clear().putString("salt", Crypto.b64(s.salt)).putString("hash", Crypto.b64(s.hash))
+            .putBoolean("bio", bio).commit()
     }
+
+    /** ใช้ลายนิ้วมือแทน PIN ได้ (ต้องตั้ง PIN ไว้ด้วยเสมอ – ใช้ตอนสแกนไม่ผ่าน/ลายนิ้วมือเปลี่ยน) */
+    fun bio(ctx: Context): Boolean = prefs(ctx).getBoolean("bio", false)
+    fun setBio(ctx: Context, on: Boolean) { prefs(ctx).edit().putBoolean("bio", on).commit() }
 
     fun clear(ctx: Context) { prefs(ctx).edit().clear().commit() }
 
@@ -207,6 +214,19 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var forgot by remember { mutableStateOf(false) }
     val waitSec = rememberWaitSec(ctx, attempt)
+    val act = ctx as? androidx.fragment.app.FragmentActivity
+    val bio = act != null && NotesLockStore.bio(ctx) && Bio.available(ctx)
+    val scan: () -> Unit = {
+        if (bio && !checking) scope.launch {
+            when (val r = Bio.prompt(act!!, "โน้ต", "สแกนนิ้วเพื่อเปิดโน้ต", "ใช้รหัส", null)) {
+                is Bio.Result.Ok -> { msg = null; onUnlocked() }
+                is Bio.Result.Error -> msg = r.msg
+                else -> {}
+            }
+        }
+    }
+    var autoScanned by remember { mutableStateOf(false) }
+    LaunchedEffect(bio) { if (bio && !autoScanned) { autoScanned = true; delay(250); scan() } }
 
     val go: () -> Unit = {
         if (!checking && waitSec == 0L && pin.length >= PinLock.MIN_LEN) {
@@ -230,6 +250,11 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
         msg = if (waitSec > 0) "ใส่รหัสผิดหลายครั้ง – รออีก ${fmtWait(waitSec)}" else if (checking) "กำลังตรวจรหัส…" else msg,
         value = pin, onChange = { pin = it }, onDone = go, enabled = !checking && waitSec == 0L,
         bottom = {
+            if (bio) TextButton(onClick = scan) {
+                Icon(Icons.Filled.Fingerprint, null, tint = NoteColors.Ink, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("ใช้ลายนิ้วมือ", color = NoteColors.Ink)
+            }
             TextButton(onClick = { forgot = true }) { Text("ลืมรหัส?", color = NoteColors.Muted) }
         },
     )
@@ -259,6 +284,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var hasPin by remember { mutableStateOf(NotesLockStore.isSet(ctx)) }
+    var bioOn by remember { mutableStateOf(NotesLockStore.bio(ctx)) }
     var step by remember { mutableStateOf(Step.MENU) }
     var pin by remember { mutableStateOf("") }
     var first by remember { mutableStateOf("") }
@@ -286,6 +312,20 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
                     SettingRow(Icons.Filled.Lock, "ล็อคตอนนี้", "ปิดโน้ตจนกว่าจะใส่รหัส") { onLockNow() }
                     SettingRow(Icons.Filled.Password, "เปลี่ยนรหัส", null) { goto(Step.VERIFY_CHANGE) }
                     SettingRow(Icons.Filled.LockOpen, "ปิดรหัสล็อค", "เปิดแอปแล้วเห็นโน้ตทันที") { goto(Step.VERIFY_REMOVE) }
+                    val act = ctx as? androidx.fragment.app.FragmentActivity
+                    if (act != null && (bioOn || Bio.available(ctx))) {
+                        SettingRow(Icons.Filled.Fingerprint, "ปลดล็อคด้วยลายนิ้วมือ",
+                            if (bioOn) "เปิดอยู่ – แตะเพื่อปิด" else "ใช้ลายนิ้วมือแทนการพิมพ์รหัส") {
+                            if (bioOn) { NotesLockStore.setBio(ctx, false); bioOn = false; info = "ปิดลายนิ้วมือแล้ว" }
+                            else scope.launch {
+                                when (val r = Bio.prompt(act, "ลายนิ้วมือ", "สแกนนิ้วเพื่อยืนยัน", "ยกเลิก", null)) {
+                                    is Bio.Result.Ok -> { NotesLockStore.setBio(ctx, true); bioOn = true; info = "✓ เปิดโน้ตด้วยลายนิ้วมือได้แล้ว" }
+                                    is Bio.Result.Error -> info = r.msg
+                                    else -> {}
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Text(if (hasPin) "✓ เปิดใช้รหัสล็อคอยู่ • แอปล็อคเองเมื่อออกจากแอปหรือปิดจอ"
@@ -304,7 +344,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
                         when {
                             !ok -> { msg = "รหัสไม่ถูกต้อง"; attempt++ }
                             step == Step.VERIFY_REMOVE -> {
-                                NotesLockStore.clear(ctx); hasPin = false
+                                NotesLockStore.clear(ctx); hasPin = false; bioOn = false
                                 info = "ปิดรหัสล็อคแล้ว"; goto(Step.MENU)
                             }
                             else -> goto(Step.NEW)
