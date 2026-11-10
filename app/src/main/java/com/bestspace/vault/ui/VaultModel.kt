@@ -154,6 +154,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var gate by mutableStateOf(Gate.PERMISSION)
     /** หน้าพราง (แอปโน้ต) อยู่หน้าสุดเสมอจนกว่าจะกดปุ่ม + ค้าง 2 วิ; ล็อค/ออกจากแอป = กลับมาหน้าพราง */
     var decoy by mutableStateOf(true)
+    /** ใส่รหัสล็อคหน้าโน้ตแล้ว (เฉพาะในโปรเซสนี้ – ออกจากแอป/ปิดจอ/ล็อค = ต้องใส่ใหม่) */
+    var notesOpen by mutableStateOf(false)
     var busy by mutableStateOf<String?>(null)
     var progress by mutableFloatStateOf(-1f)
     /** ความคืบหน้าของงานนำเข้า/ส่งออก (null = ไม่มีงานแบบนี้) */
@@ -402,6 +404,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     /** ขอให้ล็อค – ถ้ามีงานค้าง (เช่นกำลังเข้ารหัส) ปิดทับจอทันที แล้วล็อคเมื่องานเสร็จ */
     fun requestLock(reason: String?) {
+        notesOpen = false
         if (!vault.isUnlocked && gate != Gate.MAIN) { decoy = true; return }
         if (busy != null) {
             pendingLock = true; pendingReason = reason; blind = true
@@ -439,6 +442,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         Handler(Looper.getMainLooper()).postDelayed({ old.forEach { Media.wipeBitmap(it) } }, 800)
         gate = if (!Storage.hasAccess(app)) Gate.PERMISSION else if (vault.exists()) Gate.UNLOCK else Gate.SETUP
         decoy = true
+        notesOpen = false
         error = null; notice = null                 // ข้อความค้างอาจมีชื่อไฟล์ – ไม่ให้โผล่บนหน้าล็อค
         blind = false; pendingLock = false
         unlockMsg = reason

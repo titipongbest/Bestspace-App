@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -77,19 +78,21 @@ fun IncognitoField(
     password: Boolean = false,
     autoFocus: Boolean = false,
     onDone: (() -> Unit)? = null,
+    textColor: androidx.compose.ui.graphics.Color = Palette.Fg,
+    labelColor: androidx.compose.ui.graphics.Color = Palette.Muted,
 ) {
     var show by remember { mutableStateOf(false) }
     val change by rememberUpdatedState(onChange)
     val done by rememberUpdatedState(onDone)
     Column(modifier) {
-        Text(label, fontSize = 13.sp, color = Palette.Muted)
+        Text(label, fontSize = 13.sp, color = labelColor)
         Row(verticalAlignment = Alignment.CenterVertically) {
             AndroidView(
                 modifier = Modifier.weight(1f),
                 factory = { ctx ->
                     SecureEditText(ctx).apply {
-                        setTextColor(Palette.FgInt)
-                        setHintTextColor(Palette.MutedInt)
+                        setTextColor(textColor.toArgb())
+                        setHintTextColor(labelColor.toArgb())
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                         isSingleLine = true
                         imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE or

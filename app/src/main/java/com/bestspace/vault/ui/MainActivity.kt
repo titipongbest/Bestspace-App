@@ -7,7 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,7 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity(), Bridge {
+class MainActivity : FragmentActivity(), Bridge {
     private val model: VaultModel by viewModels()
 
     private val openMulti = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.pickResult(it) }
@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity(), Bridge {
         )
         super.onCreate(savedInstanceState)
         model.bridge = this
+        Bio.purgeVaultLeftovers(this)       // ตู้จริงห้ามใช้ลายนิ้วมือ – ลบของที่ v1.0.71 อาจเก็บไว้
         // เพิ่งเปิดใหม่หลังล็อค: แสดงเหตุผลที่ล็อค (เช่น ไม่มีการใช้งาน) ที่หน้าใส่รหัส
         intent?.getStringExtra(RestartActivity.EXTRA_MSG)?.let { if (model.unlockMsg == null) model.unlockMsg = it }
         setContent { BestSpaceTheme { App(model, ::requestAccess) } }
