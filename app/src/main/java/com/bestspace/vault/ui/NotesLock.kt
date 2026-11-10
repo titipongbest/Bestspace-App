@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -146,7 +147,7 @@ private fun NotesPinPad(value: String, onChange: (String) -> Unit, onDone: () ->
                         "✓" -> value.length >= PinLock.MIN_LEN
                         else -> value.length < PinLock.MAX_LEN
                     }
-                    Box(Modifier.weight(1f).height(60.dp).clip(RoundedCornerShape(14.dp))
+                    Box(Modifier.weight(1f).height(60.dp).shadow(1.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
                         .background(if (k == "✓" && on) NoteColors.Accent else NoteColors.Card)
                         .combinedClickable(enabled = on,
                             onLongClick = { if (k == "⌫") { tap(); onChange("") } },
@@ -182,7 +183,7 @@ private fun PinPage(
             }
         }
         Spacer(Modifier.height(12.dp))
-        Icon(Icons.Filled.Lock, null, tint = NoteColors.Accent, modifier = Modifier.size(40.dp))
+        Icon(Icons.Filled.Lock, null, tint = NoteColors.Ink, modifier = Modifier.size(40.dp))
         Spacer(Modifier.height(10.dp))
         Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg, textAlign = TextAlign.Center)
         Text(sub, fontSize = 13.sp, color = NoteColors.Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
@@ -290,7 +291,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
             Text(if (hasPin) "✓ เปิดใช้รหัสล็อคอยู่ • แอปล็อคเองเมื่อออกจากแอปหรือปิดจอ"
                 else "ตั้งรหัสเป็นตัวเลข ${PinLock.MIN_LEN}–${PinLock.MAX_LEN} หลัก",
                 fontSize = 12.sp, color = NoteColors.Muted, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp))
-            info?.let { Text(it, fontSize = 13.sp, color = NoteColors.Accent, modifier = Modifier.padding(start = 20.dp, top = 10.dp)) }
+            info?.let { Text(it, fontSize = 13.sp, color = NoteColors.Ink, modifier = Modifier.padding(start = 20.dp, top = 10.dp)) }
         }
 
         Step.VERIFY_CHANGE, Step.VERIFY_REMOVE -> {
@@ -343,7 +344,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
 private fun SettingRow(icon: ImageVector, title: String, sub: String?, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = NoteColors.Accent, modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = NoteColors.Ink, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = NoteColors.Fg, fontSize = 16.sp)

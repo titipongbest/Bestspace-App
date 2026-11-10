@@ -84,14 +84,32 @@ object DecoyNotes {
     }
 }
 
+/** โทนสว่างสดใสแบบแอปโน้ตทั่วไป – ไม่เหมือนหน้าตู้ (ซึ่งเป็นโทนมืด) เลย */
 internal object NoteColors {
-    val Bg = Color(0xFF1B1A17)
-    val Card = Color(0xFF26241F)
-    val Fg = Color(0xFFF1EDE4)
-    val Muted = Color(0xFF9C968A)
-    val Accent = Color(0xFFF2B33D)
-    val OnAccent = Color(0xFF2A1F05)
-    val Danger = Color(0xFFE8786B)
+    val Bg = Color(0xFFFFF8E6)          // ครีมเหลืองอ่อน
+    val Card = Color(0xFFFFFFFF)
+    val Fg = Color(0xFF2E2B33)
+    val Muted = Color(0xFF8D8796)
+    val Accent = Color(0xFFFFC83D)      // เหลืองทานตะวัน (พื้นปุ่ม)
+    val OnAccent = Color(0xFF3B2A00)
+    val Ink = Color(0xFFF08A24)         // ส้มสด (ไอคอน/ตัวอักษรเน้น)
+    val Danger = Color(0xFFE5484D)
+}
+
+/** ธีม Material สว่างสำหรับหน้าโน้ต (กล่องเพิ่มโน้ต/กล่องยืนยันจะเป็นโทนสว่างตามด้วย) */
+@Composable
+fun NotesTheme(content: @Composable () -> Unit) {
+    androidx.compose.material3.MaterialTheme(
+        colorScheme = androidx.compose.material3.lightColorScheme(
+            primary = NoteColors.Ink, onPrimary = Color.White,
+            background = NoteColors.Bg, onBackground = NoteColors.Fg,
+            surface = NoteColors.Card, onSurface = NoteColors.Fg,
+            surfaceVariant = NoteColors.Bg, onSurfaceVariant = NoteColors.Muted,
+            surfaceContainer = NoteColors.Card, surfaceContainerHigh = NoteColors.Card,
+            error = NoteColors.Danger,
+        ),
+        content = content,
+    )
 }
 
 @Composable
@@ -140,7 +158,7 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 12.dp, end = 12.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(notes, key = { it.id }) { n ->
-                        Surface(color = NoteColors.Card, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Surface(color = NoteColors.Card, shape = RoundedCornerShape(12.dp), shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.clickable {
                                 val i = notes.indexOfFirst { it.id == n.id }
                                 if (i >= 0) { notes[i] = n.copy(done = !n.done); persist() }
@@ -200,7 +218,8 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
             title = { Text("โน้ตใหม่") },
             text = {
                 Column {
-                    IncognitoField(text, { text = it }, "สิ่งที่ต้องทำ", Modifier.fillMaxWidth(), autoFocus = true, onDone = add)
+                    IncognitoField(text, { text = it }, "สิ่งที่ต้องทำ", Modifier.fillMaxWidth(), autoFocus = true, onDone = add,
+                        textColor = NoteColors.Fg, labelColor = NoteColors.Muted)
                     Spacer(Modifier.height(4.dp))
                 }
             },

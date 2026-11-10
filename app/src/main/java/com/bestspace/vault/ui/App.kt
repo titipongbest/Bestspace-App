@@ -95,9 +95,22 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
 
     // ปุ่มย้อนกลับในหน้ารหัสผ่าน/สร้างตู้/ขอสิทธิ์ = กลับไปหน้าโน้ต
     BackHandler(enabled = !model.decoy && model.gate != Gate.MAIN) { model.hideVault() }
-    Box(Modifier.fillMaxSize().background(if (model.viewer != null) Palette.ViewBg else Palette.Bg)) {
+    val decoyShown = model.decoy && model.gate != Gate.MAIN
+    // หน้าโน้ตเป็นโทนสว่าง → ไอคอนแถบสถานะ/แถบนำทางต้องเป็นสีเข้ม
+    LaunchedEffect(decoyShown) {
+        val a = act ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(a.window, a.window.decorView).apply {
+            isAppearanceLightStatusBars = decoyShown
+            isAppearanceLightNavigationBars = decoyShown
+        }
+    }
+    Box(Modifier.fillMaxSize().background(when {
+        decoyShown -> NoteColors.Bg
+        model.viewer != null -> Palette.ViewBg
+        else -> Palette.Bg
+    })) {
         Box(if (model.fullscreen) Modifier.fillMaxSize() else Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (model.decoy && model.gate != Gate.MAIN) {
+            if (decoyShown) NotesTheme {
                 // ตั้งรหัสล็อคโน้ตไว้ → ต้องใส่รหัสก่อนเห็นหน้าโน้ต (ล็อคใหม่ทุกครั้งที่ออกจากแอป/ปิดจอ)
                 if (!model.notesOpen && NotesLockStore.isSet(LocalContext.current)) NotesLockScreen { model.notesOpen = true }
                 else DecoyScreen(model::revealVault, onLockNow = { model.notesOpen = false })
