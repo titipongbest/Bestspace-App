@@ -3,6 +3,7 @@ package com.bestspace.vault.core
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -317,7 +318,7 @@ class VaultTest {
         val dir = tmp()
         val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
         val p1 = "char-pass-1".toCharArray()
-        assertNotNull(v.create(p1, useKeyfile = false))
+        assertNull(v.create(p1, useKeyfile = false))
         Crypto.wipe(p1)
         val fid = v.addBytes("secret".toByteArray(), "s.txt", null)
         v.lock()
@@ -332,6 +333,7 @@ class VaultTest {
 
         val pAdd = "char-pass-1".toCharArray()
         v.unlock(pAdd.copyOf())
+        assertArrayEquals("secret".toByteArray(), v.readBytes(fid))
         v.addKeyfile(pAdd)
         Crypto.wipe(pAdd)
         v.lock()

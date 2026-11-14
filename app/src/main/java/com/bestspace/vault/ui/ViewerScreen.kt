@@ -320,9 +320,9 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     val z = remember(e.id) { ZoomState() }
     val isVideo = e.kind == "video"
 
-    var active by remember(player) { mutableStateOf(true) }
+    var playerActive by remember(player) { mutableStateOf(true) }
     DisposableEffect(player) {
-        active = true
+        playerActive = true
         model.player = player
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
@@ -335,7 +335,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         player.addListener(l)
         player.playWhenReady = true
         onDispose {
-            active = false
+            playerActive = false
             player.removeListener(l)
             if (model.player === player) model.player = null
             try { player.release() } catch (_: Exception) {}
@@ -344,7 +344,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
     }
     LaunchedEffect(player) {
-        while (active && model.player === player) {
+        while (playerActive && model.player === player) {
             try {
                 pos = player.currentPosition.coerceAtLeast(0)
                 val d = player.duration

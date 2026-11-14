@@ -269,7 +269,9 @@ class RealUseTest {
         pause(2500)          // แกลเลอรีสร้างภาพย่อ
         val fImg = fidOf { it == img }!!; val fVid = fidOf { it == vid }!!; val fTxt = fidOf { it == txt }!!
         main { model.openViewer(fImg) }; pause(2000); main { model.closeViewer() }; idle(); pause(500)
-        main { model.openViewer(fVid) }; pause(3500)
+        main { model.openViewer(fVid) }
+        dev.wait(Until.findObject(By.desc("เล่น")), 5_000)?.let { pause(200); it.click() }
+        pause(3500)
         check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
         main { model.closeViewer() }; idle(); pause(500)
 
