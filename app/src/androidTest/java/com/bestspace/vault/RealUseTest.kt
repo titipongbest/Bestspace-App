@@ -19,6 +19,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
@@ -26,6 +27,7 @@ import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bestspace.vault.core.Crypto
+import com.bestspace.vault.core.Keyfiles
 import com.bestspace.vault.core.Vault
 import com.bestspace.vault.ui.Ask
 import com.bestspace.vault.ui.AskChoice
@@ -368,6 +370,49 @@ class RealUseTest {
         check("ดัชนีในตู้ไม่มีชื่อไฟล์แบบอ่านออก", !String(idx, Charsets.ISO_8859_1).contains("${M}N"))
         check("มี .nomedia ในตู้ (แกลเลอรีไม่สแกน)", File(root, ".nomedia").exists())
         v.lock()
+
+        // ---------------- 13) กุญแจจากคลาวด์: เก็บในแอป (เข้ารหัส Android Keystore) + ปุ่มลืมกุญแจที่จำไว้
+        val extKey = File(sd, "bestspace.key")
+        val cloudDir = File(ins.targetContext.cacheDir, "share").apply { mkdirs() }
+        val cloudKey = File(cloudDir, "cloud.key")
+        try {
+            val sec = Keyfiles.read(extKey)!!
+            val fp = Keyfiles.fp(sec)
+            extKey.copyTo(cloudKey, overwrite = true)
+            check("ลบไฟล์กุญแจภายนอกชั่วคราว", extKey.delete())
+            main { model.revealVault() }
+            waitFor("หน้าใส่รหัส", 10_000) { !model.decoy && model.gate == Gate.UNLOCK }
+            val cloudUri = FileProvider.getUriForFile(ins.targetContext, "${ins.targetContext.packageName}.files", cloudKey)
+            intending(hasAction(Intent.ACTION_OPEN_DOCUMENT)).respondWith(pickResult(cloudUri))
+            main { model.importKeyfile() }
+            pause(400); idle()
+            val storedBlob = File(ins.targetContext.filesDir, "keys/$fp.k")
+            val blobClean = storedBlob.isFile && storedBlob.readBytes().let { raw ->
+                !String(raw, Charsets.ISO_8859_1).contains(Keyfiles.MAGIC) &&
+                    !raw.toList().windowed(sec.size).any { it == sec.toList() }
+            }
+            Crypto.wipe(sec)
+            check("เก็บไฟล์กุญแจในแอป (เข้ารหัส Keystore)", main { model.appKeys.has(fp) && model.rememberedKeyMode == "app" } && blobClean)
+            main { model.unlock(pw.toCharArray()) }
+            waitFor("ปลดล็อคด้วยกุญแจในแอป", 60_000) { model.gate == Gate.MAIN && model.busy == null && model.ask == null }
+            check("ปลดล็อคได้โดยไม่มี bestspace.key นอกแอป", main { model.gate } == Gate.MAIN && main { model.vault.isUnlocked })
+            main { model.requestLock("ล็อคแล้ว") }
+            waitFor("ล็อคหลังเปิดด้วยกุญแจในแอป", 30_000) { model.gate == Gate.UNLOCK && model.busy == null }
+            main { model.revealVault() }
+            waitFor("แสดงปุ่มลืมกุญแจ", 10_000) { !model.decoy && model.rememberedKeyMode == "app" }
+            var forgetBtn = dev.wait(Until.findObject(By.text("ลืมกุญแจที่จำไว้")), 3_000)
+            if (forgetBtn == null) {
+                val h = dev.displayHeight; val w = dev.displayWidth
+                dev.swipe(w / 2, h * 3 / 4, w / 2, h / 4, 15)
+                forgetBtn = dev.wait(Until.findObject(By.text("ลืมกุญแจที่จำไว้")), 3_000)
+            }
+            check("มีปุ่มลืมกุญแจที่จำไว้ในหน้าปลดล็อค", forgetBtn != null)
+            forgetBtn?.click()
+            pause(400); idle()
+            check("ลืมกุญแจที่จำไว้: ลบไฟล์ในแอปออกเรียบร้อย", main { !model.appKeys.has(fp) && model.rememberedKeyMode == null && model.keyMissing })
+        } finally {
+            cloudKey.delete()
+        }
     }
 
     /** เขียนหน้าหน่วยความจำ (ไม่ใช่ไฟล์โปรแกรม/ไลบรารี) ที่ไม่ว่างเปล่าทั้งหมดของโปรเซสนี้ลงไฟล์ */

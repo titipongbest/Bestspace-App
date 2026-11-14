@@ -223,6 +223,17 @@ fun UnlockScreen(model: VaultModel) {
                 Text("เลือกไฟล์กุญแจ…", maxLines = 1, fontSize = 13.sp)
             }
         }
+        model.rememberedKeyMode?.let { mode ->
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (mode == "app") "🔑 จำกุญแจในแอปแล้ว (เข้ารหัส)" else "🔑 จำตำแหน่งกุญแจไว้แล้ว",
+                    color = Palette.Muted, fontSize = 12.sp)
+                TextButton(onClick = { model.forgetRememberedKeyfile() },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text("ลืมกุญแจที่จำไว้", color = Palette.Danger, fontSize = 12.sp)
+                }
+            }
+        }
         Text("ใส่ผิดครบ ${Lockout.FREE_TRIES} ครั้ง จะเริ่มต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 11.sp,
             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
     }
