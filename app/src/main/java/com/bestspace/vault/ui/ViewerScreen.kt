@@ -165,14 +165,17 @@ private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPre
     val ts = model.textSession
     val dirty = cur.text && ts != null && ts.dirty
     val isVideo = cur.kind == "video"
-    Row(modifier.fillMaxWidth().background(Color(0x66000000))
+    Row(modifier.fillMaxWidth().background(if (isVideo) Color.Transparent else Color(0x66000000))
         .padding(start = if (isVideo) 12.dp else 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (!isVideo) {
             IconButton(onClick = { model.closeViewer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = Color.White) }
         }
-        Text((if (dirty) "● " else "") + cur.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text((if (dirty) "● " else "") + cur.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+            Text("  •  ${Mime.humanSize(cur.size)}", color = Color.LightGray, fontSize = 12.sp, maxLines = 1)
+        }
         if (!isVideo) {
             if (cur.text) {
                 IconButton(onClick = onPrev, enabled = page > 0) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "ก่อนหน้า", tint = Color.White) }
@@ -192,6 +195,7 @@ private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPre
                 MenuItem("✏ เปลี่ยนชื่อ…") { menu = false; model.rename(cur.id) }
                 MenuItem("📁 ย้ายไปโฟลเดอร์…") { menu = false; model.move(listOf(cur.id)) }
                 MenuItem("ℹ ข้อมูลไฟล์") { menu = false; model.fileInfo(cur.id) }
+                MenuItem("🗑 ลบ") { menu = false; model.delete(listOf(cur.id)) }
             }
         }
     }
