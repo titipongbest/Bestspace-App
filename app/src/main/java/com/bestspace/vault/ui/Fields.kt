@@ -7,9 +7,12 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ScrollView
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
@@ -154,11 +157,12 @@ fun TextEditorView(
     AndroidView(
         modifier = modifier.fillMaxWidth(),
         factory = { ctx ->
-            SecureEditText(ctx).apply {
+            val et = SecureEditText(ctx).apply {
                 setTextColor(Palette.FgInt)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 gravity = Gravity.TOP or Gravity.START
                 background = null
+                isVerticalScrollBarEnabled = false
                 val pad = (16 * resources.displayMetrics.density).toInt()
                 setPadding(pad, pad, pad, pad)
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -180,6 +184,12 @@ fun TextEditorView(
                     (ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
                         ?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                 }
+            }
+            ScrollView(ctx).apply {
+                isFillViewport = true
+                isSaveEnabled = false
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                addView(et, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
         },
     )
