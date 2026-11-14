@@ -166,7 +166,7 @@ private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPre
     val dirty = cur.text && ts != null && ts.dirty
     val isVideo = cur.kind == "video"
     Row(modifier.fillMaxWidth().background(Color(0x66000000))
-        .padding(horizontal = if (isVideo) 12.dp else 4.dp, vertical = if (isVideo) 6.dp else 2.dp),
+        .padding(start = if (isVideo) 12.dp else 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (!isVideo) {
             IconButton(onClick = { model.closeViewer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = Color.White) }
@@ -183,15 +183,15 @@ private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPre
             }
             IconButton(onClick = { model.shareItems(listOf(cur.id)) }) { Icon(Icons.Filled.Share, "แชร์ .bsx", tint = Color.White) }
             IconButton(onClick = { model.delete(listOf(cur.id)) }) { Icon(Icons.Filled.Delete, "ลบ", tint = Palette.Danger) }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู", tint = Color.White) }
-                DropdownMenu(menu, { menu = false }) {
-                    MenuItem("⇡ ส่งออก (ถอดรหัส)…") { menu = false; model.exportItems(listOf(cur.id)) }
-                    MenuItem("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") { menu = false; model.openExternal(cur.id) }
-                    MenuItem("✏ เปลี่ยนชื่อ…") { menu = false; model.rename(cur.id) }
-                    MenuItem("📁 ย้ายไปโฟลเดอร์…") { menu = false; model.move(listOf(cur.id)) }
-                    MenuItem("ℹ ข้อมูลไฟล์") { menu = false; model.fileInfo(cur.id) }
-                }
+        }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู", tint = Color.White) }
+            DropdownMenu(menu, { menu = false }) {
+                MenuItem("⇡ ส่งออก (ถอดรหัส)…") { menu = false; model.exportItems(listOf(cur.id)) }
+                MenuItem("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") { menu = false; model.openExternal(cur.id) }
+                MenuItem("✏ เปลี่ยนชื่อ…") { menu = false; model.rename(cur.id) }
+                MenuItem("📁 ย้ายไปโฟลเดอร์…") { menu = false; model.move(listOf(cur.id)) }
+                MenuItem("ℹ ข้อมูลไฟล์") { menu = false; model.fileInfo(cur.id) }
             }
         }
     }
