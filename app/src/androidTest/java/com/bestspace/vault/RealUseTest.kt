@@ -400,13 +400,8 @@ class RealUseTest {
             waitFor("ล็อคหลังเปิดด้วยกุญแจในแอป", 30_000) { model.gate == Gate.UNLOCK && model.busy == null }
             main { model.revealVault() }
             waitFor("แสดงปุ่มลืมกุญแจ", 10_000) { !model.decoy && model.rememberedKeyMode == "app" }
-            var forgetBtn = dev.wait(Until.findObject(By.text("ลืมกุญแจที่จำไว้")), 3_000)
-            if (forgetBtn == null) {
-                val h = dev.displayHeight; val w = dev.displayWidth
-                dev.swipe(w / 2, h * 3 / 4, w / 2, h / 4, 15)
-                forgetBtn = dev.wait(Until.findObject(By.text("ลืมกุญแจที่จำไว้")), 3_000)
-            }
-            check("มีปุ่มลืมกุญแจที่จำไว้ในหน้าปลดล็อค", forgetBtn != null)
+            val forgetBtn = dev.wait(Until.findObject(By.text("ลืมกุญแจที่จำไว้")), 5_000)
+            check("มีปุ่มลืมกุญแจที่จำไว้ในหน้าปลดล็อค (พอดีจอไม่ต้องเลื่อน)", forgetBtn != null)
             forgetBtn?.click()
             pause(400); idle()
             check("ลืมกุญแจที่จำไว้: ลบไฟล์ในแอปออกเรียบร้อย", main { !model.appKeys.has(fp) && model.rememberedKeyMode == null && model.keyMissing })
