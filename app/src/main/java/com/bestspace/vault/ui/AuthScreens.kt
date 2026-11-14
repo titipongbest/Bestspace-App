@@ -282,8 +282,10 @@ fun UnlockScreen(model: VaultModel) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 6.dp)) {
-        val landscape = maxWidth > maxHeight && maxHeight < 480.dp
-        val compact = maxHeight < 640.dp
+        val screenW = maxWidth
+        val screenH = maxHeight
+        val landscape = screenW > screenH && screenH < 480.dp
+        val compact = screenH < 640.dp
         if (landscape) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).fillMaxHeight(),
@@ -298,7 +300,7 @@ fun UnlockScreen(model: VaultModel) {
                 Column(Modifier.weight(1f).fillMaxHeight(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
-                    if (model.numpad) PinPad(pinBuf, onDone = { go() }, maxPadHeight = (maxHeight - 36.dp).coerceAtLeast(180.dp))
+                    if (model.numpad) PinPad(pinBuf, onDone = { go() }, maxPadHeight = (screenH - 36.dp).coerceAtLeast(180.dp))
                     else SecretField(secret, "รหัสผ่าน", Modifier.fillMaxWidth(), autoFocus = true, onDone = { go() })
                     SwitchModeButton()
                 }
@@ -310,7 +312,8 @@ fun UnlockScreen(model: VaultModel) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (model.numpad) {
                         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            PinPad(pinBuf, onDone = { go() }, maxPadHeight = maxHeight)
+                            val padH = maxHeight
+                            PinPad(pinBuf, onDone = { go() }, maxPadHeight = padH)
                         }
                     } else {
                         SecretField(secret, "รหัสผ่าน", Modifier.fillMaxWidth(), autoFocus = true, onDone = { go() })
