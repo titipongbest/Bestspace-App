@@ -39,11 +39,11 @@ object Storage {
         Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
     ) else emptyList()
 
-    /** โฟลเดอร์ตู้ (มี vault.json) หรือโฟลเดอร์ที่มี .bestspace อยู่ข้างใน → null = ไม่พบ */
+    /** โฟลเดอร์ตู้ (มี vault.json หรือ vault.json.tmp ที่สมบูรณ์) หรือโฟลเดอร์ที่มี .bestspace อยู่ข้างใน → null = ไม่พบ */
     fun resolveVaultDir(folder: File): File? {
-        if (File(folder, "vault.json").exists()) return folder
+        if (File(folder, "vault.json").exists() || Vault.hasValidTmpMeta(folder)) return folder
         val inner = File(folder, ".bestspace")
-        if (File(inner, "vault.json").exists()) return inner
+        if (File(inner, "vault.json").exists() || Vault.hasValidTmpMeta(inner)) return inner
         return null
     }
 
@@ -127,10 +127,10 @@ object Storage {
 
     /** โฟลเดอร์มาตรฐานของเครื่อง – ไม่ลบทิ้งแม้ว่างแล้ว */
     fun isStandardDir(d: File): Boolean {
-        val root = mainRoot().absolutePath.trimEnd('/')
+        val vol = volumeRootOf(d)?.absolutePath?.trimEnd('/') ?: mainRoot().absolutePath.trimEnd('/')
         val p = d.absolutePath.trimEnd('/')
-        if (!p.startsWith(root)) return d.parentFile == null || d.parentFile?.parentFile == null || p.count { it == '/' } <= 3
-        return p.removePrefix(root).trim('/').lowercase() in STANDARD
+        if (p != vol && !p.startsWith("$vol/")) return d.parentFile == null || d.parentFile?.parentFile == null
+        return p.removePrefix(vol).trim('/').lowercase() in STANDARD
     }
 
     /** ผลการลบต้นฉบับ: เขียนทับ+ลบครบ / ลบได้แต่เขียนทับไม่ได้ / ลบไม่ได้ */
@@ -203,13 +203,13 @@ object Storage {
     /** ต้นฉบับที่ไม่ใช่ไฟล์ที่เข้าถึงตรงได้ (เช่น SD card ผ่าน SAF): เขียนทับผ่าน Uri (ขนาดจริงจาก fd) แล้วลบ */
     fun wipeDocument(ctx: Context, uri: Uri): Wipe {
         var overwritten = false
+        val buf = ByteArray(1 shl 20)
         try {
-            ctx.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+            ctx.contentResolver.openFileDescriptor(uri, "rw")?.let { pfd ->
                 val size = pfd.statSize
                 if (size >= 0) {
-                    FileOutputStream(pfd.fileDescriptor).use { o ->
+                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { o ->
                         var left = size
-                        val buf = ByteArray(1 shl 20)
                         val rnd = java.security.SecureRandom()
                         while (left > 0) {
                             val n = minOf(left, buf.size.toLong()).toInt()
@@ -219,9 +219,14 @@ object Storage {
                         o.flush(); pfd.fileDescriptor.sync()
                     }
                     overwritten = true
+                } else {
+                    try { pfd.close() } catch (_: Exception) {}
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } finally {
+            Crypto.wipe(buf)
+        }
         var deleted = try {
             DocumentsContract.isDocumentUri(ctx, uri) && DocumentsContract.deleteDocument(ctx.contentResolver, uri)
         } catch (_: Exception) { false }
@@ -353,7 +358,8 @@ sealed class Dest {
     abstract fun commit(tmp: String, finalName: String, mime: String): String
     /** เปลี่ยนชื่อโฟลเดอร์นี้ (ใช้ตอนสำรองตู้เสร็จ: <ชื่อ>.part → <ชื่อ>) */
     abstract fun renameSelf(newName: String): String
-    abstract fun contains(f: File): Boolean
+    /** ปลายทางนี้อยู่ภายในโฟลเดอร์ตู้หรือเป็นตัวโฟลเดอร์ตู้เอง (ห้ามส่งออก/สำรองทับตู้) */
+    abstract fun isInsideOrSame(vaultRoot: File): Boolean
     /** ไฟล์ที่เขียนไม่เสร็จ (เช่น ถอดรหัสล้มเหลวกลางทาง) → เขียนทับ+ลบ ไม่ทิ้งข้อมูลครึ่งๆ กลางๆ ไว้ */
     abstract fun discard(path: String)
     /** อ่านไฟล์ที่เพิ่งเขียนกลับมา (ตรวจว่าส่งออกครบถูกต้อง) */
@@ -389,7 +395,7 @@ sealed class Dest {
             return SyncOnClose(fo, fo.fd) to f.absolutePath
         }
         override fun openRead(path: String): java.io.InputStream = File(path).inputStream()
-        override fun contains(f: File) = f.absolutePath.startsWith(dir.absolutePath.trimEnd('/') + "/") || f.absolutePath == dir.absolutePath
+        override fun isInsideOrSame(vaultRoot: File): Boolean = isPathInsideOrSame(dir, vaultRoot)
         override fun discard(path: String) { Vault.secureDelete(File(path)) }
     }
 
@@ -434,17 +440,26 @@ sealed class Dest {
         override fun create(name: String, mime: String): Pair<OutputStream, String> {
             val f = doc.createFile(mime, name) ?: throw java.io.IOException("สร้างไฟล์ไม่ได้: $name")
             val pfd = try { ctx.contentResolver.openFileDescriptor(f.uri, "w") } catch (e: Exception) { null }
-            if (pfd != null) return SyncOnClose(FileOutputStream(pfd.fileDescriptor), pfd.fileDescriptor, pfd) to f.uri.toString()
+            if (pfd != null) return SyncOnClose(android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd), pfd.fileDescriptor) to f.uri.toString()
             val os = ctx.contentResolver.openOutputStream(f.uri, "w") ?: throw java.io.IOException("เขียนไฟล์ไม่ได้: $name")
             return os to f.uri.toString()
         }
         override fun openRead(path: String): java.io.InputStream =
             ctx.contentResolver.openInputStream(Uri.parse(path)) ?: throw java.io.IOException("อ่านไฟล์ที่ส่งออกไม่ได้")
-        override fun contains(f: File) = false
+        override fun isInsideOrSame(vaultRoot: File): Boolean {
+            val local = Storage.treeToFile(doc.uri) ?: Storage.docToFile(ctx, doc.uri) ?: return false
+            return isPathInsideOrSame(local, vaultRoot)
+        }
         override fun discard(path: String) { Storage.wipeDocument(ctx, Uri.parse(path)) }
     }
 
     companion object {
+        fun isPathInsideOrSame(candidate: File, ancestor: File): Boolean {
+            val c = (try { candidate.canonicalPath } catch (_: Exception) { candidate.absolutePath }).trimEnd('/')
+            val a = (try { ancestor.canonicalPath } catch (_: Exception) { ancestor.absolutePath }).trimEnd('/')
+            return c == a || c.startsWith("$a/")
+        }
+
         fun fromTree(ctx: Context, uri: Uri): Dest? {
             Storage.treeToFile(uri)?.let { f -> if (f.isDirectory && f.canWrite()) return Local(f) }
             return DocumentFile.fromTreeUri(ctx, uri)?.let { Saf(ctx, it) }

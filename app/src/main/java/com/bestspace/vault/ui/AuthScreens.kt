@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bestspace.vault.core.Crypto
 import com.bestspace.vault.core.Lockout
 import kotlinx.coroutines.delay
 
@@ -111,19 +113,27 @@ private fun LocationCard(model: VaultModel) {
 
 @Composable
 fun SetupScreen(model: VaultModel) {
-    var p1 by remember { mutableStateOf("") }
-    var p2 by remember { mutableStateOf("") }
+    val p1 = remember { SecretController() }
+    val p2 = remember { SecretController() }
     var useKey by remember { mutableStateOf(true) }
     var err by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { p1.clear(); p2.clear() } }
     val go: () -> Unit = {
-        when {
-            p1.length < VaultModel.MIN_PASSWORD -> { err = "รหัสต้องยาวอย่างน้อย ${VaultModel.MIN_PASSWORD} ตัวอักษร" }
-            p1 != p2 -> { err = "รหัสทั้งสองช่องไม่ตรงกัน" }
-            model.busy == null -> {
-                err = null
-                val pw = p1.toCharArray(); p1 = ""; p2 = ""
-                model.create(pw, useKey)
+        val c1 = p1.copyChars()
+        val c2 = p2.copyChars()
+        try {
+            when {
+                c1.size < VaultModel.MIN_PASSWORD -> { err = "รหัสต้องยาวอย่างน้อย ${VaultModel.MIN_PASSWORD} ตัวอักษร" }
+                !charsEqual(c1, c2) -> { err = "รหัสทั้งสองช่องไม่ตรงกัน" }
+                model.busy == null -> {
+                    err = null
+                    val pw = c1.copyOf()
+                    p1.clear(); p2.clear()
+                    model.create(pw, useKey)
+                }
             }
+        } finally {
+            Crypto.wipe(c1); Crypto.wipe(c2)
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
@@ -131,9 +141,9 @@ fun SetupScreen(model: VaultModel) {
         Header("สร้างตู้เซฟใหม่ – ตั้งรหัสผ่านหลัก", "")
         LocationCard(model)
         Spacer(Modifier.height(16.dp))
-        IncognitoField(p1, { p1 = it; err = null }, "รหัสผ่าน", Modifier.fillMaxWidth(), password = true)
+        SecretField(p1, "รหัสผ่าน", Modifier.fillMaxWidth(), onChange = { err = null })
         Spacer(Modifier.height(8.dp))
-        IncognitoField(p2, { p2 = it; err = null }, "ยืนยันรหัสผ่าน", Modifier.fillMaxWidth(), password = true, onDone = { go() })
+        SecretField(p2, "ยืนยันรหัสผ่าน", Modifier.fillMaxWidth(), onChange = { err = null }, onDone = { go() })
         err?.let { Text(it, color = Palette.Danger, modifier = Modifier.padding(top = 6.dp)) }
         Row(Modifier.fillMaxWidth().clickable { useKey = !useKey }.padding(top = 10.dp), verticalAlignment = Alignment.Top) {
             Checkbox(useKey, { useKey = it })
@@ -152,19 +162,22 @@ fun SetupScreen(model: VaultModel) {
 
 @Composable
 fun UnlockScreen(model: VaultModel) {
-    var pw by remember { mutableStateOf("") }
+    val pinBuf = remember { PinBuffer() }
+    val secret = remember { SecretController() }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var fails by remember { mutableLongStateOf(0L) }
+    DisposableEffect(Unit) { onDispose { pinBuf.clear(); secret.clear() } }
     LaunchedEffect(model.waitUntil) {
         fails = try { model.lockout().load().fails } catch (_: Exception) { 0L }
         while (System.currentTimeMillis() < model.waitUntil) { now = System.currentTimeMillis(); delay(500) }
         now = System.currentTimeMillis()
     }
-    val needsKey = remember(model.vaultDir, model.keyMissing, model.unlockMsg) { model.vault.needsKeyfile() }
+    val needsKey = model.needsKey
     val waitSec = ((model.waitUntil - now + 999) / 1000).coerceAtLeast(0)
+    val pwLen = if (model.numpad) pinBuf.length else secret.length
     val go: () -> Unit = {
-        if (pw.isNotEmpty() && waitSec == 0L && model.busy == null) {
-            val c = pw.toCharArray(); pw = ""
+        if (pwLen > 0 && waitSec == 0L && model.busy == null) {
+            val c = if (model.numpad) pinBuf.takeChars() else secret.takeChars()
             model.unlock(c)
         }
     }
@@ -181,9 +194,9 @@ fun UnlockScreen(model: VaultModel) {
         Text(model.vaultDir.absolutePath, color = Palette.Muted, fontSize = 12.sp, textAlign = TextAlign.Center,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         VaultShortcuts(model)
-        if (model.numpad) PinPad(pw, { pw = it }, onDone = { go() })
-        else IncognitoField(pw, { pw = it }, "รหัสผ่าน", Modifier.fillMaxWidth(), password = true, autoFocus = true, onDone = { go() })
-        TextButton(onClick = { pw = ""; model.setNumpadMode(!model.numpad) }, modifier = Modifier.height(36.dp)) {
+        if (model.numpad) PinPad(pinBuf, onDone = { go() })
+        else SecretField(secret, "รหัสผ่าน", Modifier.fillMaxWidth(), autoFocus = true, onDone = { go() })
+        TextButton(onClick = { pinBuf.clear(); secret.clear(); model.setNumpadMode(!model.numpad) }, modifier = Modifier.height(36.dp)) {
             Text(if (model.numpad) "รหัสมีตัวอักษร? พิมพ์ด้วยคีย์บอร์ด" else "ใช้ปุ่มตัวเลขในแอป", fontSize = 13.sp)
         }
         val msg = if (waitSec > 0) "ใส่รหัสผิด $fails ครั้ง – รออีก ${fmtWait(waitSec)}" else model.unlockMsg
@@ -192,7 +205,7 @@ fun UnlockScreen(model: VaultModel) {
                 textAlign = TextAlign.Center, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(8.dp))
-        Button(onClick = { go() }, enabled = pw.isNotEmpty() && waitSec == 0L && model.busy == null,
+        Button(onClick = { go() }, enabled = pwLen > 0 && waitSec == 0L && model.busy == null,
             modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(if (waitSec > 0) "รออีก ${fmtWait(waitSec)}" else "ปลดล็อค")
         }
@@ -210,7 +223,7 @@ fun UnlockScreen(model: VaultModel) {
                 Text("เลือกไฟล์กุญแจ…", maxLines = 1, fontSize = 13.sp)
             }
         }
-        Text("ผิดได้ ${Lockout.FREE_TRIES} ครั้ง จากนั้นต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 11.sp,
+        Text("ใส่ผิดครบ ${Lockout.FREE_TRIES} ครั้ง จะเริ่มต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 11.sp,
             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
     }
 }
@@ -243,7 +256,7 @@ private fun VaultShortcuts(model: VaultModel) {
 /** ปุ่มตัวเลขในแอป – ไม่เปิดคีย์บอร์ดของเครื่อง (คีย์บอร์ดภายนอกจึงไม่เห็นรหัสเลย) */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
+private fun PinPad(buf: PinBuffer, onDone: () -> Unit) {
     var show by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { keyboard?.hide() }     // สลับมาจากโหมดคีย์บอร์ด → ปิดคีย์บอร์ดที่ค้างอยู่
@@ -252,7 +265,7 @@ private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("รหัสผ่าน", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (show) value else "●".repeat(value.length), color = Palette.Fg, fontSize = 22.sp,
+            Text(if (show) buf.revealString() else "●".repeat(buf.length), color = Palette.Fg, fontSize = 22.sp,
                 letterSpacing = if (show) 2.sp else 4.sp, maxLines = 1, textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f))
             IconButton(onClick = { show = !show }) {
@@ -264,17 +277,17 @@ private fun PinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit
         keys.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { k ->
-                    val enabled = when (k) { "⌫", "✓" -> value.isNotEmpty(); else -> true }
+                    val enabled = when (k) { "⌫", "✓" -> buf.length > 0; else -> true }
                     Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(12.dp))
                         .background(if (k == "✓") Palette.Accent else Palette.Panel)
                         .combinedClickable(enabled = enabled,
-                            onLongClick = { if (k == "⌫") { tap(); onChange("") } },
+                            onLongClick = { if (k == "⌫") { tap(); buf.clear() } },
                             onClick = {
                                 tap()
                                 when (k) {
-                                    "⌫" -> onChange(value.dropLast(1))
+                                    "⌫" -> buf.backspace()
                                     "✓" -> onDone()
-                                    else -> onChange(value + k)
+                                    else -> buf.append(k[0])
                                 }
                             }),
                         contentAlignment = Alignment.Center) {

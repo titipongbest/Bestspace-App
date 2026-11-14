@@ -320,7 +320,9 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     val z = remember(e.id) { ZoomState() }
     val isVideo = e.kind == "video"
 
+    var active by remember(player) { mutableStateOf(true) }
     DisposableEffect(player) {
+        active = true
         model.player = player
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
@@ -333,6 +335,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         player.addListener(l)
         player.playWhenReady = true
         onDispose {
+            active = false
             player.removeListener(l)
             if (model.player === player) model.player = null
             try { player.release() } catch (_: Exception) {}
@@ -341,10 +344,12 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
     }
     LaunchedEffect(player) {
-        while (true) {
-            pos = player.currentPosition.coerceAtLeast(0)
-            val d = player.duration
-            dur = if (d == C.TIME_UNSET || d < 0) 0L else d
+        while (active && model.player === player) {
+            try {
+                pos = player.currentPosition.coerceAtLeast(0)
+                val d = player.duration
+                dur = if (d == C.TIME_UNSET || d < 0) 0L else d
+            } catch (_: Exception) { break }
             delay(250)
         }
     }
@@ -398,6 +403,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
         }
         if (chrome || !isVideo) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(horizontal = 8.dp, vertical = 4.dp)) {
                 val frac = dragging ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
                 Slider(

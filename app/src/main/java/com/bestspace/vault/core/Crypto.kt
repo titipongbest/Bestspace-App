@@ -19,6 +19,7 @@ object Crypto {
     fun random(n: Int): ByteArray = ByteArray(n).also { rng.nextBytes(it) }
 
     fun wipe(b: ByteArray?) { if (b != null) java.util.Arrays.fill(b, 0) }
+    fun wipe(c: CharArray?) { if (c != null) java.util.Arrays.fill(c, '\u0000') }
 
     fun sha256(vararg parts: ByteArray): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
@@ -74,23 +75,29 @@ object Crypto {
         var t = ByteArray(0)
         var pos = 0
         var i = 1
-        while (pos < len) {
-            t = hmac(prk, t, info, byteArrayOf(i.toByte()))
-            val n = minOf(t.size, len - pos)
-            System.arraycopy(t, 0, out, pos, n)
-            pos += n; i++
+        try {
+            while (pos < len) {
+                val next = hmac(prk, t, info, byteArrayOf(i.toByte()))
+                wipe(t)
+                t = next
+                val n = minOf(t.size, len - pos)
+                System.arraycopy(t, 0, out, pos, n)
+                pos += n; i++
+            }
+            return out
+        } finally {
+            wipe(t)
+            wipe(prk)
         }
-        wipe(prk)
-        return out
     }
 
     private fun pbkdf2(pass: ByteArray, salt: ByteArray, dkLen: Int): ByteArray {
         // c = 1 (ตามที่ scrypt ใช้)
-        val m = Mac.getInstance("HmacSHA256")
-        m.init(SecretKeySpec(if (pass.isEmpty()) ByteArray(1) else pass, "HmacSHA256"))
         if (pass.isEmpty()) {          // HMAC กับคีย์ว่าง: javax ไม่รับ → ใช้ HMAC แบบเขียนเอง
             return pbkdf2EmptyKey(salt, dkLen)
         }
+        val m = Mac.getInstance("HmacSHA256")
+        m.init(SecretKeySpec(pass, "HmacSHA256"))
         val out = ByteArray(dkLen)
         var block = 1
         var pos = 0
@@ -100,6 +107,7 @@ object Crypto {
             val u = m.doFinal()
             val n = minOf(u.size, dkLen - pos)
             System.arraycopy(u, 0, out, pos, n)
+            wipe(u)
             pos += n; block++
         }
         return out
@@ -111,14 +119,20 @@ object Crypto {
         val opad = ByteArray(64) { (k[it].toInt() xor 0x5c).toByte() }
         val out = ByteArray(dkLen)
         var block = 1; var pos = 0
-        while (pos < dkLen) {
-            val inner = sha256(ipad, salt, byteArrayOf((block ushr 24).toByte(), (block ushr 16).toByte(), (block ushr 8).toByte(), block.toByte()))
-            val u = sha256(opad, inner)
-            val n = minOf(u.size, dkLen - pos)
-            System.arraycopy(u, 0, out, pos, n)
-            pos += n; block++
+        try {
+            while (pos < dkLen) {
+                val inner = sha256(ipad, salt, byteArrayOf((block ushr 24).toByte(), (block ushr 16).toByte(), (block ushr 8).toByte(), block.toByte()))
+                val u = sha256(opad, inner)
+                wipe(inner)
+                val n = minOf(u.size, dkLen - pos)
+                System.arraycopy(u, 0, out, pos, n)
+                wipe(u)
+                pos += n; block++
+            }
+            return out
+        } finally {
+            wipe(k); wipe(ipad); wipe(opad)
         }
-        return out
     }
 
     // ------------------------------------------------------------------ scrypt (RFC 7914)
@@ -129,42 +143,54 @@ object Crypto {
     fun scrypt(pass: ByteArray, salt: ByteArray, n: Int, r: Int, p: Int, dkLen: Int,
                progress: ((Float) -> Unit)? = null): ByteArray {
         require(n > 1 && n and (n - 1) == 0) { "N ต้องเป็นกำลังของ 2" }
-        val b = pbkdf2(pass, salt, p * 128 * r)
-        val x = IntArray(32 * r)
-        val v = IntArray(32 * r * n)
-        val y = IntArray(32 * r)
-        for (i in 0 until p) {
-            val off = i * 128 * r
-            for (k in 0 until 32 * r) x[k] = le32(b, off + k * 4)
-            for (j in 0 until n) {
-                System.arraycopy(x, 0, v, j * 32 * r, 32 * r)
-                blockMix(x, y, r)
-                if (progress != null && j and 0x3FFF == 0) progress((i * 2f * n + j) / (2f * n * p))
+        var b: ByteArray? = null
+        var x: IntArray? = null
+        var v: IntArray? = null
+        var y: IntArray? = null
+        val t = IntArray(16)
+        val sx = IntArray(16)
+        try {
+            b = pbkdf2(pass, salt, p * 128 * r)
+            x = IntArray(32 * r)
+            y = IntArray(32 * r)
+            v = IntArray(32 * r * n)
+            for (i in 0 until p) {
+                val off = i * 128 * r
+                for (k in 0 until 32 * r) x[k] = le32(b, off + k * 4)
+                for (j in 0 until n) {
+                    System.arraycopy(x, 0, v, j * 32 * r, 32 * r)
+                    blockMix(x, y, r, t, sx)
+                    if (progress != null && j and 0x3FFF == 0) progress((i * 2f * n + j) / (2f * n * p))
+                }
+                for (j in 0 until n) {
+                    val idx = x[(2 * r - 1) * 16] and (n - 1)
+                    val base = idx * 32 * r
+                    for (k in 0 until 32 * r) x[k] = x[k] xor v[base + k]
+                    blockMix(x, y, r, t, sx)
+                    if (progress != null && j and 0x3FFF == 0) progress((i * 2f * n + n + j) / (2f * n * p))
+                }
+                for (k in 0 until 32 * r) putLe32(b, off + k * 4, x[k])
             }
-            for (j in 0 until n) {
-                val idx = x[(2 * r - 1) * 16] and (n - 1)
-                val base = idx * 32 * r
-                for (k in 0 until 32 * r) x[k] = x[k] xor v[base + k]
-                blockMix(x, y, r)
-                if (progress != null && j and 0x3FFF == 0) progress((i * 2f * n + n + j) / (2f * n * p))
-            }
-            for (k in 0 until 32 * r) putLe32(b, off + k * 4, x[k])
+            java.util.Arrays.fill(v, 0)
+            v = null
+            val out = pbkdf2(pass, b, dkLen)
+            progress?.invoke(1f)
+            return out
+        } finally {
+            v?.let { java.util.Arrays.fill(it, 0) }
+            x?.let { java.util.Arrays.fill(it, 0) }
+            y?.let { java.util.Arrays.fill(it, 0) }
+            java.util.Arrays.fill(t, 0)
+            java.util.Arrays.fill(sx, 0)
+            wipe(b)
         }
-        java.util.Arrays.fill(v, 0)
-        java.util.Arrays.fill(x, 0)
-        java.util.Arrays.fill(y, 0)
-        val out = pbkdf2(pass, b, dkLen)
-        wipe(b)
-        progress?.invoke(1f)
-        return out
     }
 
-    private fun blockMix(b: IntArray, y: IntArray, r: Int) {
-        val t = IntArray(16)
+    private fun blockMix(b: IntArray, y: IntArray, r: Int, t: IntArray, sx: IntArray) {
         System.arraycopy(b, (2 * r - 1) * 16, t, 0, 16)
         for (i in 0 until 2 * r) {
             for (k in 0 until 16) t[k] = t[k] xor b[i * 16 + k]
-            salsa8(t)
+            salsa8(t, sx)
             System.arraycopy(t, 0, y, i * 16, 16)
         }
         for (i in 0 until r) {
@@ -173,8 +199,8 @@ object Crypto {
         }
     }
 
-    private fun salsa8(b: IntArray) {
-        val x = b.copyOf()
+    private fun salsa8(b: IntArray, x: IntArray) {
+        System.arraycopy(b, 0, x, 0, 16)
         var i = 0
         while (i < 8) {
             x[4] = x[4] xor Integer.rotateLeft(x[0] + x[12], 7);  x[8] = x[8] xor Integer.rotateLeft(x[4] + x[0], 9)

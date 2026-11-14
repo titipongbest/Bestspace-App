@@ -71,11 +71,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 @Composable
 fun App(model: VaultModel, requestAccess: () -> Unit) {
     val snack = remember { SnackbarHostState() }
-    LaunchedEffect(model.gate) { snack.currentSnackbarData?.dismiss() }   // ล็อคแล้วไม่ให้ข้อความเดิมค้างบนจอ
-    LaunchedEffect(model.notice) {
+    val decoyShown = model.decoy && model.gate != Gate.MAIN
+    LaunchedEffect(model.gate, decoyShown) { snack.currentSnackbarData?.dismiss() }   // ล็อคแล้วไม่ให้ข้อความเดิมค้างบนจอ
+    LaunchedEffect(model.notice, decoyShown) {
         val n = model.notice ?: return@LaunchedEffect
         model.notice = null
-        snack.showSnackbar(n, withDismissAction = true, duration = SnackbarDuration.Long)
+        if (!decoyShown) snack.showSnackbar(n, withDismissAction = true, duration = SnackbarDuration.Long)
     }
     // เต็มจอ (วิดีโอ): ซ่อนแถบระบบ + หมุนจอตามสัดส่วนคลิป
     val act = LocalContext.current as? Activity
@@ -95,7 +96,6 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
 
     // ปุ่มย้อนกลับในหน้ารหัสผ่าน/สร้างตู้/ขอสิทธิ์ = กลับไปหน้าโน้ต
     BackHandler(enabled = !model.decoy && model.gate != Gate.MAIN) { model.hideVault() }
-    val decoyShown = model.decoy && model.gate != Gate.MAIN
     // หน้าโน้ตเป็นโทนสว่าง → ไอคอนแถบสถานะ/แถบนำทางต้องเป็นสีเข้ม
     LaunchedEffect(decoyShown) {
         val a = act ?: return@LaunchedEffect
@@ -138,15 +138,17 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
         onDispose { act?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
     BackHandler(enabled = model.busy != null) { }
-    model.error?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { model.error = null },
-            confirmButton = { TextButton(onClick = { model.error = null }) { Text("ตกลง") } },
-            title = { Text("แจ้งเตือน") },
-            text = { Text(msg) },
-        )
+    if (!decoyShown) {
+        model.error?.let { msg ->
+            AlertDialog(
+                onDismissRequest = { model.error = null },
+                confirmButton = { TextButton(onClick = { model.error = null }) { Text("ตกลง") } },
+                title = { Text("แจ้งเตือน") },
+                text = { Text(msg) },
+            )
+        }
+        model.ask?.let { AskDialog(model, it) }
     }
-    model.ask?.let { AskDialog(model, it) }
 }
 
 @Composable
@@ -251,14 +253,34 @@ private fun AskDialog(model: VaultModel, a: Ask<*>) {
             },
             confirmButton = {},
         )
-        is AskInput -> {
+        is AskInput -> if (a.password) {
+            val sc = remember(a) { SecretController() }
+            DisposableEffect(a) { onDispose { sc.clear() } }
+            val submit = {
+                val c = sc.takeChars()
+                try { a.result.complete(String(c)) } finally { com.bestspace.vault.core.Crypto.wipe(c) }
+                Unit
+            }
+            AlertDialog(
+                onDismissRequest = { sc.clear(); a.result.complete(null) },
+                title = { Text(a.title) },
+                text = {
+                    Column {
+                        SecretField(sc, a.label, Modifier.fillMaxWidth(), autoFocus = true, onDone = submit)
+                        if (a.hint.isNotEmpty()) Text(a.hint, fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(top = 6.dp))
+                    }
+                },
+                confirmButton = { Button(onClick = submit) { Text("ตกลง") } },
+                dismissButton = { TextButton(onClick = { sc.clear(); a.result.complete(null) }) { Text("ยกเลิก") } },
+            )
+        } else {
             var v by remember(a) { mutableStateOf(a.initial) }
             AlertDialog(
                 onDismissRequest = { a.result.complete(null) },
                 title = { Text(a.title) },
                 text = {
                     Column {
-                        IncognitoField(v, { v = it }, a.label, Modifier.fillMaxWidth(), password = a.password, autoFocus = true,
+                        IncognitoField(v, { v = it }, a.label, Modifier.fillMaxWidth(), password = false, autoFocus = true,
                             onDone = { a.result.complete(v) })
                         if (a.hint.isNotEmpty()) Text(a.hint, fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(top = 6.dp))
                     }

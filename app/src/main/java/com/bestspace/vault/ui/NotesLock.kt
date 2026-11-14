@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -92,7 +93,15 @@ object NotesLockStore {
     fun clear(ctx: Context) { prefs(ctx).edit().clear().commit() }
 
     fun fails(ctx: Context): Int = prefs(ctx).getInt("fails", 0)
-    fun waitUntil(ctx: Context): Long = prefs(ctx).getLong("until", 0L)
+    fun waitUntil(ctx: Context): Long {
+        val u = prefs(ctx).getLong("until", 0L)
+        val max = System.currentTimeMillis() + PinLock.MAX_WAIT_MS
+        if (u > max) {
+            prefs(ctx).edit().putLong("until", max).commit()
+            return max
+        }
+        return u
+    }
 
     fun recordFail(ctx: Context) {
         val f = fails(ctx) + 1
@@ -109,7 +118,7 @@ private suspend fun checkPin(ctx: Context, pin: CharArray): Boolean = withContex
         val ok = PinLock.verify(pin, s)
         if (ok) NotesLockStore.recordOk(ctx) else NotesLockStore.recordFail(ctx)
         ok
-    } finally { java.util.Arrays.fill(pin, '0') }
+    } finally { Crypto.wipe(pin) }
 }
 
 /** ตัวนับเวลารอหลังใส่ผิดหลายครั้ง – คืนค่าวินาทีที่เหลือ (0 = ใส่ได้) */
@@ -128,7 +137,7 @@ private fun rememberWaitSec(ctx: Context, key: Any): Long {
 /** ปุ่มตัวเลขสไตล์แอปโน้ต – ไม่เปิดคีย์บอร์ดของเครื่อง */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NotesPinPad(value: String, onChange: (String) -> Unit, onDone: () -> Unit, enabled: Boolean) {
+private fun NotesPinPad(buf: PinBuffer, onInput: () -> Unit, onDone: () -> Unit, enabled: Boolean) {
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { keyboard?.hide() }
     val view = LocalView.current
@@ -137,8 +146,8 @@ private fun NotesPinPad(value: String, onChange: (String) -> Unit, onDone: () ->
         // จุดแสดงจำนวนหลักที่กดแล้ว (อย่างน้อย 4 จุด)
         Row(Modifier.height(32.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            repeat(maxOf(PinLock.MIN_LEN, value.length)) { i ->
-                val on = i < value.length
+            repeat(maxOf(PinLock.MIN_LEN, buf.length)) { i ->
+                val on = i < buf.length
                 Box(Modifier.size(14.dp).clip(CircleShape)
                     .background(if (on) NoteColors.Accent else NoteColors.Bg)
                     .border(1.5.dp, if (on) NoteColors.Accent else NoteColors.Muted, CircleShape))
@@ -150,20 +159,20 @@ private fun NotesPinPad(value: String, onChange: (String) -> Unit, onDone: () ->
             Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 row.forEach { k ->
                     val on = enabled && when (k) {
-                        "⌫" -> value.isNotEmpty()
-                        "✓" -> value.length >= PinLock.MIN_LEN
-                        else -> value.length < PinLock.MAX_LEN
+                        "⌫" -> buf.length > 0
+                        "✓" -> buf.length >= PinLock.MIN_LEN
+                        else -> buf.length < PinLock.MAX_LEN
                     }
                     Box(Modifier.weight(1f).height(60.dp).shadow(1.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
                         .background(if (k == "✓" && on) NoteColors.Accent else NoteColors.Card)
                         .combinedClickable(enabled = on,
-                            onLongClick = { if (k == "⌫") { tap(); onChange("") } },
+                            onLongClick = { if (k == "⌫") { tap(); buf.clear(); onInput() } },
                             onClick = {
                                 tap()
                                 when (k) {
-                                    "⌫" -> onChange(value.dropLast(1))
+                                    "⌫" -> { buf.backspace(); onInput() }
                                     "✓" -> onDone()
-                                    else -> onChange(value + k)
+                                    else -> { buf.append(k[0]); onInput() }
                                 }
                             }),
                         contentAlignment = Alignment.Center) {
@@ -179,7 +188,7 @@ private fun NotesPinPad(value: String, onChange: (String) -> Unit, onDone: () ->
 /** หัว + ปุ่มตัวเลข ใช้ร่วมกันทั้งหน้าปลดล็อคและหน้าตั้งรหัส */
 @Composable
 private fun PinPage(
-    title: String, sub: String, msg: String?, value: String, onChange: (String) -> Unit,
+    title: String, sub: String, msg: String?, buf: PinBuffer, onInput: () -> Unit,
     onDone: () -> Unit, enabled: Boolean, onBack: (() -> Unit)? = null, bottom: @Composable () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().background(NoteColors.Bg).verticalScroll(rememberScrollState())
@@ -196,7 +205,7 @@ private fun PinPage(
         Text(sub, fontSize = 13.sp, color = NoteColors.Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         Text(msg ?: " ", fontSize = 13.sp, color = NoteColors.Danger, textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
-        NotesPinPad(value, onChange, onDone, enabled)
+        NotesPinPad(buf, onInput, onDone, enabled)
         Spacer(Modifier.height(8.dp))
         bottom()
         Spacer(Modifier.height(24.dp))
@@ -208,18 +217,19 @@ private fun PinPage(
 fun NotesLockScreen(onUnlocked: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pin by remember { mutableStateOf("") }
+    val pin = remember { PinBuffer(PinLock.MAX_LEN) }
     var checking by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var forgot by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { pin.clear() } }
     val waitSec = rememberWaitSec(ctx, attempt)
     val act = ctx as? androidx.fragment.app.FragmentActivity
     val bio = act != null && NotesLockStore.bio(ctx) && Bio.available(ctx)
     val scan: () -> Unit = {
         if (bio && !checking) scope.launch {
             when (val r = Bio.prompt(act!!, "โน้ต", "สแกนนิ้วเพื่อเปิดโน้ต", "ใช้รหัส")) {
-                is Bio.Result.Ok -> { msg = null; onUnlocked() }
+                is Bio.Result.Ok -> { NotesLockStore.recordOk(ctx); msg = null; onUnlocked() }
                 is Bio.Result.Error -> msg = r.msg
                 else -> {}
             }
@@ -230,7 +240,7 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
 
     val go: () -> Unit = {
         if (!checking && waitSec == 0L && pin.length >= PinLock.MIN_LEN) {
-            val c = pin.toCharArray(); pin = ""; checking = true
+            val c = pin.takeChars(); checking = true
             scope.launch {
                 val ok = checkPin(ctx, c)
                 checking = false
@@ -248,7 +258,7 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
         title = "โน้ต",
         sub = "ใส่รหัสเพื่อเปิดโน้ต",
         msg = if (waitSec > 0) "ใส่รหัสผิดหลายครั้ง – รออีก ${fmtWait(waitSec)}" else if (checking) "กำลังตรวจรหัส…" else msg,
-        value = pin, onChange = { pin = it }, onDone = go, enabled = !checking && waitSec == 0L,
+        buf = pin, onInput = {}, onDone = go, enabled = !checking && waitSec == 0L,
         bottom = {
             if (bio) TextButton(onClick = scan) {
                 Icon(Icons.Filled.Fingerprint, null, tint = NoteColors.Ink, modifier = Modifier.size(22.dp))
@@ -286,15 +296,16 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
     var hasPin by remember { mutableStateOf(NotesLockStore.isSet(ctx)) }
     var bioOn by remember { mutableStateOf(NotesLockStore.bio(ctx)) }
     var step by remember { mutableStateOf(Step.MENU) }
-    var pin by remember { mutableStateOf("") }
-    var first by remember { mutableStateOf("") }
+    val pin = remember { PinBuffer(PinLock.MAX_LEN) }
+    val first = remember { PinBuffer(PinLock.MAX_LEN) }
     var msg by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) { onDispose { pin.clear(); first.clear() } }
     val waitSec = rememberWaitSec(ctx, attempt)
 
-    fun goto(s: Step) { step = s; pin = ""; msg = null; if (s != Step.CONFIRM) first = "" }
+    fun goto(s: Step) { step = s; pin.clear(); msg = null; if (s != Step.CONFIRM) first.clear() }
     val back: () -> Unit = { if (step == Step.MENU) onClose() else goto(Step.MENU) }
     BackHandler(onBack = back)
 
@@ -337,7 +348,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
         Step.VERIFY_CHANGE, Step.VERIFY_REMOVE -> {
             val go: () -> Unit = {
                 if (!checking && waitSec == 0L && pin.length >= PinLock.MIN_LEN) {
-                    val c = pin.toCharArray(); pin = ""; checking = true
+                    val c = pin.takeChars(); checking = true
                     scope.launch {
                         val ok = checkPin(ctx, c)
                         checking = false
@@ -354,20 +365,24 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
             }
             PinPage("ใส่รหัสปัจจุบัน", if (step == Step.VERIFY_REMOVE) "เพื่อปิดรหัสล็อค" else "เพื่อเปลี่ยนรหัส",
                 if (waitSec > 0) "ใส่รหัสผิดหลายครั้ง – รออีก ${fmtWait(waitSec)}" else if (checking) "กำลังตรวจรหัส…" else msg,
-                pin, { pin = it }, go, !checking && waitSec == 0L, onBack = back)
+                pin, {}, go, !checking && waitSec == 0L, onBack = back)
         }
 
-        Step.NEW -> PinPage("ตั้งรหัสใหม่", "ตัวเลข ${PinLock.MIN_LEN}–${PinLock.MAX_LEN} หลัก", msg, pin, { pin = it; msg = null }, {
-            if (pin.length >= PinLock.MIN_LEN) { first = pin; pin = ""; msg = null; step = Step.CONFIRM }
+        Step.NEW -> PinPage("ตั้งรหัสใหม่", "ตัวเลข ${PinLock.MIN_LEN}–${PinLock.MAX_LEN} หลัก", msg, pin, { msg = null }, {
+            if (pin.length >= PinLock.MIN_LEN) {
+                val c = pin.takeChars()
+                try { first.clear(); c.forEach { first.append(it) } } finally { Crypto.wipe(c) }
+                msg = null; step = Step.CONFIRM
+            }
         }, !checking, onBack = back)
 
-        Step.CONFIRM -> PinPage("ใส่รหัสอีกครั้ง", "เพื่อยืนยัน", if (checking) "กำลังบันทึก…" else msg, pin, { pin = it; msg = null }, {
-            if (pin != first) { msg = "รหัสไม่ตรงกัน – เริ่มตั้งใหม่"; first = ""; pin = ""; step = Step.NEW }
+        Step.CONFIRM -> PinPage("ใส่รหัสอีกครั้ง", "เพื่อยืนยัน", if (checking) "กำลังบันทึก…" else msg, pin, { msg = null }, {
+            if (!pin.matches(first)) { msg = "รหัสไม่ตรงกัน – เริ่มตั้งใหม่"; first.clear(); pin.clear(); step = Step.NEW }
             else if (!checking) {
-                val c = pin.toCharArray(); pin = ""; first = ""; checking = true
+                val c = pin.takeChars(); first.clear(); checking = true
                 scope.launch {
                     val s = withContext(Dispatchers.Default) {
-                        try { PinLock.create(c) } finally { java.util.Arrays.fill(c, '0') }
+                        try { PinLock.create(c) } finally { Crypto.wipe(c) }
                     }
                     NotesLockStore.save(ctx, s); NotesLockStore.recordOk(ctx)
                     checking = false

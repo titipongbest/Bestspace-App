@@ -312,4 +312,103 @@ class VaultTest {
         lost.forEach { assertTrue(!v2.blob(it.fid).exists()) }
         assertTrue(before <= v2.indexFile.lastModified())
     }
+
+    @Test fun charArrayOverloadsAndVerifyPassword() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        val p1 = "char-pass-1".toCharArray()
+        assertNotNull(v.create(p1, useKeyfile = false))
+        Crypto.wipe(p1)
+        val fid = v.addBytes("secret".toByteArray(), "s.txt", null)
+        v.lock()
+
+        val checker = Vault(File(dir, ".bestspace"), File(dir, "keys"))
+        val wrong = "wrong-pw".toCharArray()
+        try { checker.verifyPassword(wrong); fail() } catch (_: WrongPassword) {} finally { Crypto.wipe(wrong) }
+        val ok = "char-pass-1".toCharArray()
+        checker.verifyPassword(ok)
+        Crypto.wipe(ok)
+        assertTrue(!checker.isUnlocked)
+
+        val pAdd = "char-pass-1".toCharArray()
+        v.unlock(pAdd.copyOf())
+        v.addKeyfile(pAdd)
+        Crypto.wipe(pAdd)
+        v.lock()
+
+        File(dir, "keys").deleteRecursively()
+        val missingCheck = "char-pass-1".toCharArray()
+        try { checker.verifyPassword(missingCheck); fail() } catch (_: KeyfileMissing) {} finally { Crypto.wipe(missingCheck) }
+    }
+
+    @Test fun metaCrashRecoveryWhenMetaFileMissing() {
+        val dir = tmp()
+        val root = File(dir, ".bestspace")
+        val v = Vault(root, null)
+        v.create("pass-1234", useKeyfile = false)
+        val fid = v.addBytes("hello".toByteArray(), "a.txt", null)
+        v.lock()
+
+        File(root, "vault.json").copyTo(File(root, "vault.json.tmp"))
+        assertTrue(File(root, "vault.json").delete())
+
+        val v2 = Vault(root, null)
+        assertTrue(v2.exists())
+        v2.unlock("pass-1234")
+        assertArrayEquals("hello".toByteArray(), v2.readBytes(fid))
+        assertTrue(File(root, "vault.json").isFile && !File(root, "vault.json.tmp").exists())
+    }
+
+    @Test fun mergeConflictsPreservesConflictOnSaveFailureAndSyncDistinguishesRekey() {
+        val dir = tmp()
+        val root = File(dir, ".bestspace")
+        val v = Vault(root, null)
+        v.create("pass-1234", useKeyfile = false)
+        v.addBytes("one".toByteArray(), "1.txt", null)
+        val snap = File(root, "index.enc").readBytes()
+        v.addBytes("two".toByteArray(), "2.txt", null)
+
+        val conflict = File(root, "index (conflicted copy).enc")
+        conflict.writeBytes(snap)
+        root.setWritable(false)
+        try {
+            try { v.mergeConflicts(); fail() } catch (_: Exception) {}
+            assertTrue(conflict.exists())
+        } finally {
+            root.setWritable(true)
+        }
+        val rep = v.mergeConflicts()
+        assertEquals(1, rep.merged)
+        assertTrue(!conflict.exists())
+
+        // Truncated index.enc (partial sync) must NOT masquerade as RemoteRekey
+        val good = File(root, "index.enc").readBytes()
+        File(root, "index.enc").writeBytes(good.copyOf(20))
+        try { v.syncFromDisk(); fail() }
+        catch (e: RemoteRekey) { fail("truncated index must not throw RemoteRekey") }
+        catch (_: CorruptData) {}
+
+        // Index sealed by another key must throw RemoteRekey
+        val otherDir = tmp()
+        val other = Vault(File(otherDir, ".bestspace"), null)
+        other.create("other-pass", useKeyfile = false)
+        File(root, "index.enc").writeBytes(File(otherDir, ".bestspace/index.enc").readBytes())
+        try { v.syncFromDisk(); fail() } catch (_: RemoteRekey) {}
+        File(root, "index.enc").writeBytes(good)
+    }
+
+    @Test fun zeroByteFileVerifiesGcmTag() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), null)
+        v.create("pass-1234", useKeyfile = false)
+        val fid = v.addBytes(ByteArray(0), "empty.txt", null)
+        assertArrayEquals(ByteArray(0), v.readBytes(fid))
+
+        val blob = v.blob(fid)
+        val bytes = blob.readBytes()
+        bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0xFF).toByte()
+        blob.writeBytes(bytes)
+        try { v.readBytes(fid); fail() } catch (_: CorruptData) {}
+    }
 }
+
