@@ -23,7 +23,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -33,6 +35,92 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.bestspace.vault.core.Crypto
+
+/** ทับอักขระใน Editable ด้วยศูนย์ก่อนล้าง – กันตัวอักษรรหัสค้างในบัฟเฟอร์ของ EditText */
+fun wipeEditable(e: Editable?) {
+    if (e == null) return
+    val n = e.length
+    if (n > 0) e.replace(0, n, java.nio.CharBuffer.wrap(CharArray(n)))
+    e.clear()
+    e.clearSpans()
+}
+
+fun charsEqual(a: CharArray, b: CharArray): Boolean {
+    if (a.size != b.size) return false
+    var diff = 0
+    for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
+    return diff == 0
+}
+
+/** บัฟเฟอร์รหัสตัวเลขแบบ CharArray ที่ล้างได้ (ไม่สร้าง String ในหน่วยความจำทุกครั้งที่กดแป้น) */
+class PinBuffer(private val cap: Int = 128) {
+    private var buf = CharArray(16)
+    var length by mutableIntStateOf(0)
+        private set
+
+    fun append(ch: Char) {
+        if (length >= cap) return
+        if (length == buf.size) {
+            val old = buf
+            buf = old.copyOf(minOf(cap, old.size * 2))
+            Crypto.wipe(old)
+        }
+        buf[length] = ch
+        length++
+    }
+
+    fun backspace() {
+        if (length > 0) {
+            length--
+            buf[length] = '\u0000'
+        }
+    }
+
+    fun clear() {
+        Crypto.wipe(buf)
+        length = 0
+    }
+
+    fun takeChars(): CharArray {
+        val out = buf.copyOf(length)
+        clear()
+        return out
+    }
+
+    fun matches(other: PinBuffer): Boolean {
+        if (length != other.length) return false
+        var diff = 0
+        for (i in 0 until length) diff = diff or (buf[i].code xor other.buf[i].code)
+        return diff == 0
+    }
+
+    fun revealString(): String = String(buf, 0, length)
+}
+
+/** ตัวคุมช่องรหัสผ่านที่อ่านค่าเป็น CharArray โดยตรงเมื่อกดส่ง (ไม่สร้าง String ใน Compose ระหว่างพิมพ์) */
+class SecretController {
+    internal var editText: SecureEditText? = null
+    var length by mutableIntStateOf(0)
+        internal set
+
+    fun copyChars(): CharArray {
+        val ed = editText?.text ?: return CharArray(0)
+        val n = ed.length
+        return CharArray(n).also { if (n > 0) android.text.TextUtils.getChars(ed, 0, n, it, 0) }
+    }
+
+    fun takeChars(): CharArray {
+        val out = copyChars()
+        clear()
+        return out
+    }
+
+    fun clear() {
+        wipeEditable(editText?.text)
+        length = 0
+    }
+}
 
 /**
  * EditText ที่ปลอดภัยขึ้น:
@@ -69,6 +157,81 @@ class SecureEditText(ctx: android.content.Context) : EditText(ctx) {
 }
 
 /**
+ * ช่องพิมพ์รหัสผ่านแบบ "คีย์บอร์ดไม่จำ" และไม่ส่ง String กลับ Compose ระหว่างพิมพ์
+ */
+@Composable
+fun SecretField(
+    controller: SecretController,
+    label: String,
+    modifier: Modifier = Modifier,
+    autoFocus: Boolean = false,
+    onChange: (() -> Unit)? = null,
+    onDone: (() -> Unit)? = null,
+    textColor: androidx.compose.ui.graphics.Color = Palette.Fg,
+    labelColor: androidx.compose.ui.graphics.Color = Palette.Muted,
+) {
+    var show by remember { mutableStateOf(false) }
+    val changed by rememberUpdatedState(onChange)
+    val done by rememberUpdatedState(onDone)
+    DisposableEffect(controller) {
+        onDispose {
+            controller.clear()
+            controller.editText = null
+        }
+    }
+    Column(modifier) {
+        Text(label, fontSize = 13.sp, color = labelColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AndroidView(
+                modifier = Modifier.weight(1f),
+                factory = { ctx ->
+                    SecureEditText(ctx).apply {
+                        controller.editText = this
+                        setTextColor(textColor.toArgb())
+                        setHintTextColor(labelColor.toArgb())
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                        isSingleLine = true
+                        imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE or
+                            EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+                        inputType = typeFor(true, false)
+                        addTextChangedListener(object : TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                            override fun afterTextChanged(s: Editable?) {
+                                controller.length = s?.length ?: 0
+                                changed?.invoke()
+                            }
+                        })
+                        setOnEditorActionListener { _, action, _ ->
+                            if (action == EditorInfo.IME_ACTION_DONE && done != null) { done?.invoke(); true } else false
+                        }
+                        if (autoFocus) post {
+                            requestFocus()
+                            (ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                                ?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
+                },
+                update = { et ->
+                    controller.editText = et
+                    val t = typeFor(true, show)
+                    if (et.inputType != t) {
+                        val sel = et.selectionEnd
+                        et.inputType = t
+                        et.typeface = Typeface.DEFAULT
+                        et.setSelection(sel.coerceIn(0, et.text.length))
+                    }
+                },
+            )
+            IconButton(onClick = { show = !show }) {
+                Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "แสดงรหัส", tint = Palette.Muted)
+            }
+        }
+    }
+}
+
+/**
  * ช่องพิมพ์แบบ "คีย์บอร์ดไม่จำ" (IME_FLAG_NO_PERSONALIZED_LEARNING = โหมดไม่ระบุตัวตนของ Gboard ฯลฯ)
  * – ชื่อไฟล์/รหัสผ่าน/ข้อความในตู้ ไม่ไปค้างในพจนานุกรม/คำแนะนำของคีย์บอร์ด
  */
@@ -87,6 +250,10 @@ fun IncognitoField(
     var show by remember { mutableStateOf(false) }
     val change by rememberUpdatedState(onChange)
     val done by rememberUpdatedState(onDone)
+    var ref by remember { mutableStateOf<SecureEditText?>(null) }
+    if (password) DisposableEffect(Unit) {
+        onDispose { wipeEditable(ref?.text); ref = null }
+    }
     Column(modifier) {
         Text(label, fontSize = 13.sp, color = labelColor)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -94,6 +261,7 @@ fun IncognitoField(
                 modifier = Modifier.weight(1f),
                 factory = { ctx ->
                     SecureEditText(ctx).apply {
+                        ref = this
                         setTextColor(textColor.toArgb())
                         setHintTextColor(labelColor.toArgb())
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -120,6 +288,7 @@ fun IncognitoField(
                     }
                 },
                 update = { et ->
+                    ref = et
                     if (et.text.toString() != value) { et.setText(value); et.setSelection(et.text.length) }
                     val t = typeFor(password, show)
                     if (et.inputType != t) {

@@ -26,8 +26,17 @@ class MainActivity : FragmentActivity(), Bridge {
     private val createL = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
         model.pickResult(listOfNotNull(it))
     }
-    private val legacyPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { model.recheckAccess() }
+    private val legacyPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        model.suppressLock = false
+        model.recheckAccess()
+    }
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { model.clipOurs = true }
+
+    private fun checkIdleLock() {
+        if (model.player?.isPlaying == true || model.busy != null) { model.touch(); return }
+        if (model.vault.isUnlocked && System.currentTimeMillis() - model.lastTouch > VaultModel.IDLE_LOCK_MS)
+            model.requestLock("ล็อคอัตโนมัติ – ไม่มีการใช้งาน ${VaultModel.IDLE_LOCK_MS / 60000} นาที")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // FLAG_SECURE: ห้ามแคปหน้าจอ/อัดหน้าจอ และภาพในหน้า "แอปล่าสุด" เป็นสีดำ
@@ -51,9 +60,7 @@ class MainActivity : FragmentActivity(), Bridge {
         lifecycleScope.launch {
             while (true) {
                 delay(5_000)
-                if (model.player?.isPlaying == true || model.busy != null) model.touch()   // เล่นวิดีโอ/มีงานยาว = ยังใช้งานอยู่
-                if (model.vault.isUnlocked && System.currentTimeMillis() - model.lastTouch > VaultModel.IDLE_LOCK_MS)
-                    model.requestLock("ล็อคอัตโนมัติ – ไม่มีการใช้งาน ${VaultModel.IDLE_LOCK_MS / 60000} นาที")
+                checkIdleLock()
             }
         }
     }
@@ -66,7 +73,12 @@ class MainActivity : FragmentActivity(), Bridge {
             }
             model.suppressLock = false
         } else {
-            legacyPerm.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            model.suppressLock = true
+            try {
+                legacyPerm.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            } catch (_: Exception) {
+                model.suppressLock = false
+            }
         }
     }
 
@@ -78,11 +90,15 @@ class MainActivity : FragmentActivity(), Bridge {
     override fun onStart() {
         super.onStart()
         model.visible = true
+        checkIdleLock()
         model.suppressLock = false
     }
 
     override fun onResume() {
         super.onResume()
+        // ยกเลิกตัวเลือกส่งไฟล์/เปิดแอปอื่น (createChooser แบบ bottom sheet) ไม่ผ่าน onStop/onStart → เคลียร์ที่ onResume ด้วย
+        model.suppressLock = false
+        checkIdleLock()
         model.recheckAccess()
         (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.addPrimaryClipChangedListener(clipListener)
     }

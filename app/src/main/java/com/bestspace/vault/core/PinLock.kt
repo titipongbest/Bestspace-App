@@ -13,7 +13,7 @@ object PinLock {
     const val FREE_TRIES = 5
     private const val N = 1 shl 14
     private const val R = 8
-    private const val MAX_WAIT_MS = 15 * 60_000L
+    const val MAX_WAIT_MS = 15 * 60_000L
 
     data class Stored(val salt: ByteArray, val hash: ByteArray)
 

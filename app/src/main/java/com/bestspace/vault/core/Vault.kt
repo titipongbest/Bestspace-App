@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.nio.CharBuffer
 import java.nio.file.Files
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
@@ -15,7 +16,8 @@ import java.util.UUID
 
 open class VaultException(msg: String) : Exception(msg)
 class WrongPassword(msg: String = "รหัสผ่านไม่ถูกต้อง") : VaultException(msg)
-class CorruptData(msg: String) : VaultException(msg)
+open class CorruptData(msg: String) : VaultException(msg)
+class BadKeyTag(msg: String) : CorruptData(msg)
 class KeyfileMissing(val fp: String) : VaultException("ไม่พบไฟล์กุญแจของตู้นี้ (ลายนิ้วมือ $fp)")
 class RemoteRekey : VaultException(
     "ตู้นี้ถูกเปลี่ยนรหัสผ่านจากเครื่องอื่นระหว่างที่เปิดอยู่ – ล็อคแล้วเปิดใหม่ด้วยรหัสใหม่ " +
@@ -224,15 +226,36 @@ class Vault(val root: File, val keyDir: File?) {
             }
         }
 
-        fun deriveKey(password: String, salt: ByteArray, kdf: Map<String, Any?>, progress: ((Float) -> Unit)? = null): ByteArray {
+        private fun utf8(chars: CharArray): ByteArray {
+            val bb = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(chars))
+            val raw = bb.array()
+            val len = bb.limit()
+            return if (raw != null && bb.arrayOffset() == 0 && len == raw.size) raw
+            else ByteArray(len).also { bb.get(it); if (raw != null) Crypto.wipe(raw) }
+        }
+
+        fun deriveKey(password: CharArray, salt: ByteArray, kdf: Map<String, Any?>, progress: ((Float) -> Unit)? = null): ByteArray {
             val n = kdf["n"].asLong(); val r = kdf["r"].asLong(); val p = kdf["p"].asLong()
             // ตรวจพารามิเตอร์ กันไฟล์ .bsx ปลอมที่ตั้งค่าให้กินแรมจนเครื่องค้าง
             if (kdf["name"] != "scrypt" || n < (1L shl 14) || n > (1L shl 20) || n and (n - 1) != 0L)
                 throw CorruptData("พารามิเตอร์ KDF ไม่ถูกต้อง")
             if (r !in 1..16 || p !in 1..4 || salt.size < 16) throw CorruptData("พารามิเตอร์ KDF ไม่ถูกต้อง")
             if (128L * n * r > 512L * 1024 * 1024) throw CorruptData("พารามิเตอร์ KDF ใช้หน่วยความจำมากเกินไป")
-            val pw = password.toByteArray(Charsets.UTF_8)
+            val pw = utf8(password)
             try { return Crypto.scrypt(pw, salt, n.toInt(), r.toInt(), p.toInt(), 32, progress) } finally { Crypto.wipe(pw) }
+        }
+
+        fun deriveKey(password: String, salt: ByteArray, kdf: Map<String, Any?>, progress: ((Float) -> Unit)? = null): ByteArray {
+            val c = password.toCharArray()
+            try { return deriveKey(c, salt, kdf, progress) } finally { Crypto.wipe(c) }
+        }
+
+        fun hasValidTmpMeta(dir: File): Boolean {
+            val tmp = File(dir, "vault.json.tmp")
+            if (!tmp.isFile) return false
+            return try {
+                Json.obj(String(tmp.readBytes(), Charsets.UTF_8)).containsKey("master")
+            } catch (_: Exception) { false }
         }
 
         private fun kdfDefault(): LinkedHashMap<String, Any?> = linkedMapOf("name" to "scrypt", "n" to 131072L, "r" to 8L, "p" to 1L)
@@ -344,18 +367,22 @@ class Vault(val root: File, val keyDir: File?) {
         private set
 
     val isUnlocked get() = master != null
-    fun exists() = metaFile.exists()
+    fun exists() = metaFile.exists() || hasValidTmpMeta(root)
     fun meta(): MutableMap<String, Any?> {
         try {
             val m = Json.obj(String(metaFile.readBytes(), Charsets.UTF_8))
             if (m.containsKey("master")) return m
             throw CorruptData("vault.json เสียหาย")
         } catch (e: Exception) {
-            // เครื่องดับระหว่างเปลี่ยนรหัส (เขียนทับ vault.json เดิมแล้ว แต่ยังไม่ได้ rename ไฟล์ใหม่) → กู้จาก .tmp
+            // เครื่องดับระหว่างเปลี่ยนรหัส (เขียนทับ/ลบ vault.json เดิมแล้ว แต่ยังไม่ได้ rename ไฟล์ใหม่) → กู้จาก .tmp
             val tmp = File(root, "vault.json.tmp")
-            val m = try { Json.obj(String(tmp.readBytes(), Charsets.UTF_8)) } catch (_: Exception) { null }
-            if (m != null && m.containsKey("master") && metaFile.exists()) {
-                if (!tmp.renameTo(metaFile)) { metaFile.delete(); tmp.renameTo(metaFile) }
+            val m = try { if (tmp.isFile) Json.obj(String(tmp.readBytes(), Charsets.UTF_8)) else null } catch (_: Exception) { null }
+            if (m != null && m.containsKey("master")) {
+                if (!tmp.renameTo(metaFile)) {
+                    metaFile.delete()
+                    if (!tmp.renameTo(metaFile)) throw e
+                }
+                fsyncDir(root)
                 return m
             }
             throw e
@@ -394,7 +421,7 @@ class Vault(val root: File, val keyDir: File?) {
         if (main.exists()) Keyfiles.read(main)?.let { return it to null }
         val sec = Crypto.random(32)
         return try { sec to Keyfiles.install(dir, sec) }
-        catch (e: Exception) { throw VaultException("สร้างไฟล์กุญแจไม่ได้ (${e.message})") }
+        catch (e: Exception) { Crypto.wipe(sec); throw VaultException("สร้างไฟล์กุญแจไม่ได้ (${e.message})") }
     }
 
     /** ไฟล์กุญแจที่ตู้นี้ใช้อยู่ (ไว้สำรอง) */
@@ -408,14 +435,13 @@ class Vault(val root: File, val keyDir: File?) {
         return out
     }
 
-    private fun writeMeta(password: String, master: ByteArray, secret: ByteArray?, progress: ((Float) -> Unit)?,
+    private fun writeMeta(password: CharArray, master: ByteArray, secret: ByteArray?, progress: ((Float) -> Unit)?,
                           secureReplace: Boolean = false) {
         val salt = Crypto.random(16)
         val kdf = kdfDefault()
         val kek = mixKeyfile(deriveKey(password, salt, kdf, progress), secret)
         val nonce = Crypto.random(12)
-        val ct = Crypto.gcmEncrypt(kek, nonce, master, AAD_MASTER)
-        Crypto.wipe(kek)
+        val ct = try { Crypto.gcmEncrypt(kek, nonce, master, AAD_MASTER) } finally { Crypto.wipe(kek) }
         kdf["salt"] = Crypto.b64(salt)
         val meta = linkedMapOf<String, Any?>("app" to "BestSpace", "version" to 1L, "kdf" to kdf,
             "master" to linkedMapOf("nonce" to Crypto.b64(nonce), "ct" to Crypto.b64(ct)))
@@ -426,29 +452,43 @@ class Vault(val root: File, val keyDir: File?) {
 
     // ------------------------------------------------------------------ สร้าง / ปลดล็อค / ล็อค
     /** สร้างตู้ใหม่ คืนไฟล์กุญแจถ้าเพิ่งสร้างใหม่ (ต้องให้ผู้ใช้สำรองทันที) */
-    fun create(password: String, useKeyfile: Boolean, progress: ((Float) -> Unit)? = null): File? {
+    fun create(password: CharArray, useKeyfile: Boolean, progress: ((Float) -> Unit)? = null): File? {
         if (exists()) throw VaultException("มีตู้อยู่แล้ว")
         root.mkdirs(); filesDir.mkdirs()
         if (!filesDir.isDirectory) throw VaultException("สร้างโฟลเดอร์ตู้ไม่ได้: ${root.path}")
         try { File(root, ".nomedia").createNewFile() } catch (_: Exception) {}   // ไม่ให้แอปแกลเลอรีสแกน
         var secret: ByteArray? = null
         var newKey: File? = null
-        if (useKeyfile) { val (s, f) = getOrMakeSecret(); secret = s; newKey = f }
         val m = Crypto.random(32)
-        writeMeta(password, m, secret, progress)
-        Crypto.wipe(secret)
+        try {
+            if (useKeyfile) { val (s, f) = getOrMakeSecret(); secret = s; newKey = f }
+            writeMeta(password, m, secret, progress)
+        } catch (e: Exception) {
+            Crypto.wipe(m)
+            throw e
+        } finally {
+            Crypto.wipe(secret)
+        }
         master = m
         index = linkedMapOf("version" to 1L, "files" to linkedMapOf<String, Any?>(), "folders" to linkedMapOf<String, Any?>())
-        saveIndex()
+        try { saveIndex() } catch (e: Exception) { lock(); throw e }
         return newKey
     }
 
-    private fun unwrap(password: String, progress: ((Float) -> Unit)?): ByteArray {
+    fun create(password: String, useKeyfile: Boolean, progress: ((Float) -> Unit)? = null): File? {
+        val c = password.toCharArray()
+        try { return create(c, useKeyfile, progress) } finally { Crypto.wipe(c) }
+    }
+
+    private fun unwrap(password: CharArray, progress: ((Float) -> Unit)?): ByteArray {
         val meta = meta()
         val kdf = meta["kdf"].asMap()
         val secret = secretFor(meta)                  // ไม่มีไฟล์กุญแจ = หยุดก่อนเสียเวลา scrypt
-        val kek = mixKeyfile(deriveKey(password, Crypto.unb64(kdf["salt"].asStr() ?: ""), kdf, progress), secret)
-        Crypto.wipe(secret)
+        val kek = try {
+            mixKeyfile(deriveKey(password, Crypto.unb64(kdf["salt"].asStr() ?: ""), kdf, progress), secret)
+        } finally {
+            Crypto.wipe(secret)
+        }
         try {
             val m = meta["master"].asMap()
             return Crypto.gcmDecrypt(kek, Crypto.unb64(m["nonce"].asStr() ?: ""), Crypto.unb64(m["ct"].asStr() ?: ""), AAD_MASTER)
@@ -459,12 +499,27 @@ class Vault(val root: File, val keyDir: File?) {
         }
     }
 
-    fun unlock(password: String, progress: ((Float) -> Unit)? = null) {
+    fun verifyPassword(password: CharArray, progress: ((Float) -> Unit)? = null) {
+        val m = unwrap(password, progress)
+        Crypto.wipe(m)
+    }
+
+    fun verifyPassword(password: String, progress: ((Float) -> Unit)? = null) {
+        val c = password.toCharArray()
+        try { verifyPassword(c, progress) } finally { Crypto.wipe(c) }
+    }
+
+    fun unlock(password: CharArray, progress: ((Float) -> Unit)? = null) {
         val m = unwrap(password, progress)
         synchronized(this) {
             master = m
             try { loadIndex() } catch (e: Exception) { lock(); throw e }
         }
+    }
+
+    fun unlock(password: String, progress: ((Float) -> Unit)? = null) {
+        val c = password.toCharArray()
+        try { unlock(c, progress) } finally { Crypto.wipe(c) }
     }
 
     @Synchronized fun lock() {
@@ -475,54 +530,75 @@ class Vault(val root: File, val keyDir: File?) {
     }
 
     /** เปลี่ยนรหัส + หมุน master key ใหม่ (สำเนา vault.json เก่า + รหัสเก่า เปิดตู้ปัจจุบันไม่ได้อีก) */
-    fun changePassword(old: String, new: String, progress: ((Float) -> Unit)? = null) =
-        rekey(old, new, secretFor(meta()), progress)
+    fun changePassword(old: CharArray, new: CharArray, progress: ((Float) -> Unit)? = null) {
+        val secret = secretFor(meta())
+        try { rekey(old, new, secret, progress) } finally { Crypto.wipe(secret) }
+    }
+
+    fun changePassword(old: String, new: String, progress: ((Float) -> Unit)? = null) {
+        val oc = old.toCharArray(); val nc = new.toCharArray()
+        try { changePassword(oc, nc, progress) } finally { Crypto.wipe(oc); Crypto.wipe(nc) }
+    }
 
     /** เพิ่มไฟล์กุญแจให้ตู้ที่มีอยู่ + หมุน master key ใหม่ คืนไฟล์กุญแจถ้าเพิ่งสร้างใหม่ */
-    fun addKeyfile(password: String, progress: ((Float) -> Unit)? = null): File? {
+    fun addKeyfile(password: CharArray, progress: ((Float) -> Unit)? = null): File? {
         if (needsKeyfile()) throw VaultException("ตู้นี้ใช้ไฟล์กุญแจอยู่แล้ว")
         val (secret, newKey) = getOrMakeSecret()
-        rekey(password, password, secret, progress)
+        try { rekey(password, password, secret, progress) } finally { Crypto.wipe(secret) }
         return newKey
     }
 
+    fun addKeyfile(password: String, progress: ((Float) -> Unit)? = null): File? {
+        val c = password.toCharArray()
+        try { return addKeyfile(c, progress) } finally { Crypto.wipe(c) }
+    }
+
     /** ลำดับเขียนกันไฟดับ: index.enc.next → vault.json → index.enc */
-    private fun rekey(old: String, new: String, secret: ByteArray?, progress: ((Float) -> Unit)?) {
+    private fun rekey(old: CharArray, new: CharArray, secret: ByteArray?, progress: ((Float) -> Unit)?) {
         val oldMaster = unwrap(old) { p -> progress?.invoke(p / 2) }
-        synchronized(this) {
-            if (index == null) {                      // เรียกตอนล็อคอยู่
-                master = oldMaster.copyOf()
-                try { loadIndex() } finally { Crypto.wipe(master); master = null }
+        var newMaster: ByteArray? = null
+        try {
+            synchronized(this) {
+                if (index == null) {                      // เรียกตอนล็อคอยู่
+                    master = oldMaster.copyOf()
+                    try { loadIndex() } finally { Crypto.wipe(master); master = null }
+                }
+                if (master != null) syncFromDisk()
+                val idx = Json.obj(Json.write(index!!))      // สำเนา (ห่อคีย์ใหม่ก่อน แล้วค่อยสลับ)
+                newMaster = Crypto.random(32)
+                for ((fid, ev) in idx["files"].asMap()) {
+                    val e = ev.asMap()
+                    val k = e["wkey"].asStr()?.let { unwrapKey(oldMaster, fid, it) }
+                        ?: Crypto.unb64((e.remove("key") as? String) ?: throw CorruptData("ไม่มีคีย์ของไฟล์"))
+                    e["wkey"] = wrapKey(newMaster!!, fid, k)
+                    Crypto.wipe(k)
+                }
+                val nxt = File(root, "index.enc.next")
+                val sealed = sealIndex(idx, newMaster!!)
+                atomicWrite(nxt, sealed)
+                // vault.json เดิม (master เก่าห่อด้วยรหัสเก่า) ถูกเขียนทับก่อนแทนที่ – กันกู้จากพื้นที่ว่างของดิสก์
+                writeMeta(new, newMaster!!, secret, { p -> progress?.invoke(0.5f + p / 2) }, secureReplace = true)
+                // index.enc เดิม (คีย์ไฟล์ห่อด้วย master เก่า) เขียนทับก่อน rename – ถ้าดับตรงนี้ เปิดใหม่จะกู้จาก .next ได้
+                overwriteInPlace(indexFile)
+                if (!nxt.renameTo(indexFile)) {
+                    indexFile.delete()
+                    if (!nxt.renameTo(indexFile)) throw VaultException("บันทึก index.enc ไม่สำเร็จ")
+                }
+                fsyncDir(root)
+                diskSig = sig(sealed)
+                if (master != null) {
+                    Crypto.wipe(master)
+                    master = newMaster
+                    newMaster = null
+                    index = idx
+                } else {
+                    index = null
+                }
             }
-            if (master != null) syncFromDisk()
-            val idx = Json.obj(Json.write(index!!))      // สำเนา (ห่อคีย์ใหม่ก่อน แล้วค่อยสลับ)
-            val newMaster = Crypto.random(32)
-            for ((fid, ev) in idx["files"].asMap()) {
-                val e = ev.asMap()
-                val k = e["wkey"].asStr()?.let { unwrapKey(oldMaster, fid, it) }
-                    ?: Crypto.unb64((e.remove("key") as? String) ?: throw CorruptData("ไม่มีคีย์ของไฟล์"))
-                e["wkey"] = wrapKey(newMaster, fid, k)
-                Crypto.wipe(k)
-            }
-            val nxt = File(root, "index.enc.next")
-            val sealed = sealIndex(idx, newMaster)
-            atomicWrite(nxt, sealed)
-            // vault.json เดิม (master เก่าห่อด้วยรหัสเก่า) ถูกเขียนทับก่อนแทนที่ – กันกู้จากพื้นที่ว่างของดิสก์
-            writeMeta(new, newMaster, secret, { p -> progress?.invoke(0.5f + p / 2) }, secureReplace = true)
-            // index.enc เดิม (คีย์ไฟล์ห่อด้วย master เก่า) เขียนทับก่อน rename – ถ้าดับตรงนี้ เปิดใหม่จะกู้จาก .next ได้
-            overwriteInPlace(indexFile)
-            if (!nxt.renameTo(indexFile)) { indexFile.delete(); nxt.renameTo(indexFile) }
-            diskSig = sig(sealed)
+        } finally {
             Crypto.wipe(oldMaster)
+            Crypto.wipe(newMaster)
             Crypto.wipe(secret)
-            if (master != null) {
-                Crypto.wipe(master)
-                master = newMaster
-                index = idx
-            } else {
-                Crypto.wipe(newMaster)
-                index = null
-            }
         }
     }
 
@@ -570,7 +646,7 @@ class Vault(val root: File, val keyDir: File?) {
         if (raw.size < 32 || !raw.copyOfRange(0, 4).contentEquals(INDEX_MAGIC)) throw CorruptData("index เสียหาย")
         val pt = try {
             Crypto.gcmDecrypt(need(), raw.copyOfRange(4, 16), raw.copyOfRange(16, raw.size), AAD_INDEX)
-        } catch (e: Crypto.BadTag) { throw CorruptData("index ถูกแก้ไขหรือเสียหาย") }
+        } catch (e: Crypto.BadTag) { throw BadKeyTag("index ถูกแก้ไขหรือเสียหาย") }
         try { return Json.obj(String(pt, Charsets.UTF_8)) }
         catch (e: IllegalArgumentException) { throw CorruptData("index เสียหาย") }
         finally { Crypto.wipe(pt) }
@@ -602,9 +678,18 @@ class Vault(val root: File, val keyDir: File?) {
     @Synchronized fun syncFromDisk(): Int {
         need()
         if (!indexFile.exists()) return 0
-        val cur = indexFile.readBytes()
+        var cur = indexFile.readBytes()
         if (diskSig == null || sig(cur) == diskSig) return 0
-        val other = try { openIndex(cur) } catch (e: CorruptData) { throw RemoteRekey() }
+        val other = try {
+            openIndex(cur)
+        } catch (e: BadKeyTag) {
+            throw RemoteRekey()
+        } catch (e: CorruptData) {
+            // คลาวด์/ซิงก์อาจกำลังเขียนไฟล์อยู่ → รอสักครู่แล้วอ่านซ้ำอีก 1 ครั้ง
+            try { Thread.sleep(150) } catch (_: InterruptedException) {}
+            cur = indexFile.readBytes()
+            try { openIndex(cur) } catch (_: BadKeyTag) { throw RemoteRekey() }
+        }
         val (merged, gained) = mergeIndex(index!!, other)
         index = merged; diskSig = sig(cur); externalMerges++
         return gained
@@ -644,6 +729,9 @@ class Vault(val root: File, val keyDir: File?) {
         need()
         val rep = ConflictReport()
         var changed = false
+        val toDelete = ArrayList<File>()
+        val prevIndex = index
+        var working = index!!
         val names = root.list()?.sorted() ?: return rep
         for (name in names) {
             val kind = conflictKind(name) ?: continue
@@ -653,13 +741,13 @@ class Vault(val root: File, val keyDir: File?) {
                 "index" -> {
                     val other = try { openIndex(p.readBytes()) } catch (e: Exception) { rep.unmergeable.add(name); null }
                         ?: continue
-                    val (merged, g) = mergeIndex(index!!, other)
-                    index = merged
+                    val (merged, g) = mergeIndex(working, other)
+                    working = merged
                     rep.merged++; rep.gained += g; changed = true
-                    secureDelete(p)
+                    toDelete.add(p)
                 }
                 "vault" -> rep.vaultConflicts.add(name)        // ไม่ลบเอง – อาจเป็นรหัสผ่านใหม่จากอีกเครื่อง
-                else -> { secureDelete(p); rep.cleaned++ }
+                else -> { toDelete.add(p); rep.cleaned++ }
             }
         }
         // ไฟล์ซ้ำในโฟลเดอร์ files (เช่น 'abc… (1).bst') – ลบเฉพาะที่มีตัวจริงอยู่แล้ว
@@ -668,11 +756,16 @@ class Vault(val root: File, val keyDir: File?) {
                 val m = Regex("^([0-9a-f]{32})").find(p.name)
                 val ext = "." + p.name.substringAfterLast('.', "").lowercase()
                 if (m != null && (ext == ".bsf" || ext == ".bst") && File(filesDir, m.groupValues[1] + ext).exists()) {
-                    secureDelete(p); rep.cleaned++
+                    toDelete.add(p); rep.cleaned++
                 }
             }
         }
-        if (changed) saveIndex()
+        if (changed) {
+            index = working
+            try { saveIndex() } catch (e: Exception) { index = prevIndex; throw e }
+        }
+        // ลบไฟล์ขัดแย้งหลังจาก saveIndex() สำเร็จแล้วเท่านั้น – กันข้อมูลสูญหายหาก saveIndex() ล้มเหลว
+        for (p in toDelete) secureDelete(p)
         return rep
     }
 
@@ -1059,6 +1152,13 @@ class Vault(val root: File, val keyDir: File?) {
         val size = entry(fid)["size"].asLong()
         if (limit > 0 && size > limit) throw VaultException("ไฟล์ใหญ่เกินกว่าจะแสดงในแอป")
         if (size > Int.MAX_VALUE - 16) throw VaultException("ไฟล์ใหญ่เกินไป")
+        if (size == 0L) {
+            decryptTo(fid, object : OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray, off: Int, len: Int) {}
+            })
+            return ByteArray(0)
+        }
         val out = ByteArray(size.toInt())
         openReader(fid).use { r ->
             var got = 0
@@ -1115,7 +1215,7 @@ class Vault(val root: File, val keyDir: File?) {
     }
 
     // ------------------------------------------------------------------ แชร์ (.bsx): ไฟล์เข้ารหัสเดี่ยว ใช้รหัสแชร์แยก
-    private fun shareHeader(fidB: ByteArray, fkey: ByteArray, meta: Map<String, Any?>, password: String): ByteArray {
+    private fun shareHeader(fidB: ByteArray, fkey: ByteArray, meta: Map<String, Any?>, password: CharArray): ByteArray {
         val salt = Crypto.random(16)
         val kdf = kdfDefault()
         val kek = deriveKey(password, salt, kdf)
@@ -1130,18 +1230,23 @@ class Vault(val root: File, val keyDir: File?) {
         return SHARE_MAGIC + Crypto.be32(header.size) + header
     }
 
-    fun exportShare(fid: String, out: OutputStream, password: String) {
+    fun exportShare(fid: String, out: OutputStream, password: CharArray) {
         val e = synchronized(this) { LinkedHashMap(entry(fid)) }
         val fkey = fileKey(fid)
         try {
             out.write(shareHeader(Crypto.unhex(fid), fkey,
                 linkedMapOf("name" to e["name"], "size" to e["size"], "mime" to e["mime"]), password))
-            FileInputStream(blob(fid)).use { it.copyTo(out, CHUNK) }
+            FileInputStream(blob(fid)).use { it.copyTo(out, 64 * 1024) }
         } finally { Crypto.wipe(fkey) }
     }
 
+    fun exportShare(fid: String, out: OutputStream, password: String) {
+        val c = password.toCharArray()
+        try { exportShare(fid, out, c) } finally { Crypto.wipe(c) }
+    }
+
     /** .bsx จากข้อมูลในหน่วยความจำ (เช่น รูปที่ลบ GPS แล้ว) ด้วยคีย์/ID ใหม่ */
-    fun exportShareData(data: ByteArray, name: String, mime: String, out: OutputStream, password: String) {
+    fun exportShareData(data: ByteArray, name: String, mime: String, out: OutputStream, password: CharArray) {
         val fidB = newId()
         val fkey = Crypto.random(32)
         try {
@@ -1150,10 +1255,15 @@ class Vault(val root: File, val keyDir: File?) {
         } finally { Crypto.wipe(fkey) }
     }
 
+    fun exportShareData(data: ByteArray, name: String, mime: String, out: OutputStream, password: String) {
+        val c = password.toCharArray()
+        try { exportShareData(data, name, mime, out, c) } finally { Crypto.wipe(c) }
+    }
+
     /** นำเข้า .bsx จาก stream → id ใหม่ในตู้ (ตรวจความสมบูรณ์ทั้งไฟล์ก่อนรับเข้า)
      *  เข้ารหัสใหม่ด้วยคีย์ + รหัสไฟล์ใหม่ของตู้นี้: ผู้ส่งไม่มีคีย์ของไฟล์ในตู้ และไม่ชนกับรหัสไฟล์ที่เคยลบไปแล้ว
      *  (เดิมใช้รหัสไฟล์ของผู้ส่ง → นำเข้าไฟล์เดิมซ้ำหลังลบ แล้วไฟล์หายเองตอนรวมดัชนีกับเครื่องอื่น เพราะติด tombstone) */
-    fun importShare(input: InputStream, displayName: String, password: String, folder: String?): String {
+    fun importShare(input: InputStream, displayName: String, password: CharArray, folder: String?): String {
         need()
         val magic = readFully(input, 4)
         if (!magic.contentEquals(SHARE_MAGIC)) throw CorruptData("$displayName ไม่ใช่ไฟล์ .bsx")
@@ -1202,6 +1312,11 @@ class Vault(val root: File, val keyDir: File?) {
                 secureDelete(blob(nid)); jrDone(tok); throw e
             } finally { tmp.delete() }
         } finally { Crypto.wipe(fkey) }
+    }
+
+    fun importShare(input: InputStream, displayName: String, password: String, folder: String?): String {
+        val c = password.toCharArray()
+        try { return importShare(input, displayName, c, folder) } finally { Crypto.wipe(c) }
     }
 
     /** มีไฟล์จาก .bsx รหัสนี้อยู่แล้ว (รุ่นเก่าใช้รหัสของผู้ส่งเป็นรหัสไฟล์ในตู้ตรงๆ) */
