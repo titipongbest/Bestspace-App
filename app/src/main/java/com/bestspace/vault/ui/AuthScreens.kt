@@ -11,9 +11,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,6 +55,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bestspace.vault.core.Crypto
@@ -175,56 +178,151 @@ fun UnlockScreen(model: VaultModel) {
     val needsKey = model.needsKey
     val waitSec = ((model.waitUntil - now + 999) / 1000).coerceAtLeast(0)
     val pwLen = if (model.numpad) pinBuf.length else secret.length
+    val ver = appVersion(LocalContext.current)
     val go: () -> Unit = {
         if (pwLen > 0 && waitSec == 0L && model.busy == null) {
             val c = if (model.numpad) pinBuf.takeChars() else secret.takeChars()
             model.unlock(c)
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        // หัวแบบกะทัดรัด – ให้ปุ่มทั้งหมดอยู่พอดีจอโดยไม่ต้องเลื่อน
-        Spacer(Modifier.height(16.dp))
-        Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(44.dp))
-        Text("BestSpace", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
-        Text("v${appVersion(LocalContext.current)}  •  by Northxbar", color = Palette.Muted, fontSize = 11.sp)
-        Spacer(Modifier.height(16.dp))
-        Text("ใส่รหัสผ่านเพื่อเปิดตู้" + if (needsKey) "  •  🔑 ใช้ไฟล์กุญแจ" else "", color = Palette.Fg, fontSize = 15.sp,
-            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
-        Text(model.vaultDir.absolutePath, color = Palette.Muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+    val msg = if (waitSec > 0) "ใส่รหัสผิด $fails ครั้ง – รออีก ${fmtWait(waitSec)}" else model.unlockMsg
+
+    @Composable
+    fun HeaderBlock(compactRow: Boolean) {
+        if (compactRow) {
+            Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("BestSpace", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
+                Spacer(Modifier.width(6.dp))
+                Text("v$ver", color = Palette.Muted, fontSize = 11.sp)
+            }
+        } else {
+            Spacer(Modifier.height(6.dp))
+            Icon(Icons.Filled.Lock, null, tint = Palette.Accent, modifier = Modifier.size(36.dp))
+            Text("BestSpace", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Palette.Fg)
+            Text("v$ver  •  by Northxbar", color = Palette.Muted, fontSize = 11.sp)
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+
+    @Composable
+    fun VaultInfoBlock() {
+        Text("ใส่รหัสผ่านเพื่อเปิดตู้" + if (needsKey) "  •  🔑 ใช้ไฟล์กุญแจ" else "",
+            color = Palette.Fg, fontSize = 14.sp, textAlign = TextAlign.Center,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(model.vaultDir.absolutePath, color = Palette.Muted, fontSize = 11.sp, textAlign = TextAlign.Center,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         VaultShortcuts(model)
-        if (model.numpad) PinPad(pinBuf, onDone = { go() })
-        else SecretField(secret, "รหัสผ่าน", Modifier.fillMaxWidth(), autoFocus = true, onDone = { go() })
-        TextButton(onClick = { pinBuf.clear(); secret.clear(); model.setNumpadMode(!model.numpad) }, modifier = Modifier.height(36.dp)) {
-            Text(if (model.numpad) "รหัสมีตัวอักษร? พิมพ์ด้วยคีย์บอร์ด" else "ใช้ปุ่มตัวเลขในแอป", fontSize = 13.sp)
+    }
+
+    @Composable
+    fun SwitchModeButton() {
+        TextButton(
+            onClick = { pinBuf.clear(); secret.clear(); model.setNumpadMode(!model.numpad) },
+            modifier = Modifier.height(32.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) {
+            Text(if (model.numpad) "รหัสมีตัวอักษร? พิมพ์ด้วยคีย์บอร์ด" else "ใช้ปุ่มตัวเลขในแอป", fontSize = 12.sp)
         }
-        val msg = if (waitSec > 0) "ใส่รหัสผิด $fails ครั้ง – รออีก ${fmtWait(waitSec)}" else model.unlockMsg
+    }
+
+    @Composable
+    fun ActionButtons(compactBtn: Boolean) {
         msg?.let {
             Text(it, color = if (it.startsWith("✓")) Palette.Ok else if (it.startsWith("ล็อค")) Palette.Muted else Palette.Danger,
-                textAlign = TextAlign.Center, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                textAlign = TextAlign.Center, fontSize = 12.sp, lineHeight = 15.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 4.dp))
         }
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = { go() }, enabled = pwLen > 0 && waitSec == 0L && model.busy == null,
-            modifier = Modifier.fillMaxWidth().height(48.dp)) {
+        Button(
+            onClick = { go() },
+            enabled = pwLen > 0 && waitSec == 0L && model.busy == null,
+            modifier = Modifier.fillMaxWidth().height(if (compactBtn) 40.dp else 46.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        ) {
             Text(if (waitSec > 0) "รออีก ${fmtWait(waitSec)}" else "ปลดล็อค")
         }
-        Spacer(Modifier.height(8.dp))
-        // เลือกตู้ / เลือกไฟล์กุญแจ อยู่แถวเดียวกัน
+        Spacer(Modifier.height(if (compactBtn) 4.dp else 6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { model.browseVault() }, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                Text("เลือกตู้อื่น…", maxLines = 1, fontSize = 13.sp)
+            OutlinedButton(
+                onClick = { model.browseVault() },
+                modifier = Modifier.weight(1f).height(if (compactBtn) 36.dp else 40.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(4.dp))
+                Text("เลือกตู้อื่น…", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
             }
-            if (needsKey || model.keyMissing) OutlinedButton(onClick = { model.importKeyfile() }, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Icon(Icons.Filled.Key, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                Text("เลือกไฟล์กุญแจ…", maxLines = 1, fontSize = 13.sp)
+            if (needsKey || model.keyMissing) OutlinedButton(
+                onClick = { model.importKeyfile() },
+                modifier = Modifier.weight(1f).height(if (compactBtn) 36.dp else 40.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Icon(Icons.Filled.Key, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(4.dp))
+                Text("เลือกไฟล์กุญแจ…", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
             }
         }
-        Text("ใส่ผิดครบ ${Lockout.FREE_TRIES} ครั้ง จะเริ่มต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)", color = Palette.Muted, fontSize = 11.sp,
-            textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
+        model.rememberedKeyMode?.let { mode ->
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Text(if (mode == "app") "🔑 จำกุญแจในแอปแล้ว (เข้ารหัส)" else "🔑 จำตำแหน่งกุญแจไว้แล้ว",
+                    color = Palette.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(
+                    onClick = { model.forgetRememberedKeyfile() },
+                    modifier = Modifier.height(26.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("ลืมกุญแจที่จำไว้", color = Palette.Danger, fontSize = 11.sp, maxLines = 1)
+                }
+            }
+        }
+        Text("ใส่ผิดครบ ${Lockout.FREE_TRIES} ครั้ง จะเริ่มต้องรอนานขึ้นเรื่อยๆ (สูงสุด 1 ชั่วโมง)",
+            color = Palette.Muted, fontSize = 11.sp, textAlign = TextAlign.Center,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 6.dp)) {
+        val screenW = maxWidth
+        val screenH = maxHeight
+        val landscape = screenW > screenH && screenH < 480.dp
+        val compact = screenH < 640.dp
+        if (landscape) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    HeaderBlock(compactRow = true)
+                    VaultInfoBlock()
+                    Spacer(Modifier.height(4.dp))
+                    ActionButtons(compactBtn = true)
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    if (model.numpad) PinPad(pinBuf, onDone = { go() }, maxPadHeight = (screenH - 36.dp).coerceAtLeast(180.dp))
+                    else SecretField(secret, "รหัสผ่าน", Modifier.fillMaxWidth(), autoFocus = true, onDone = { go() })
+                    SwitchModeButton()
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                HeaderBlock(compactRow = compact)
+                VaultInfoBlock()
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (model.numpad) {
+                        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val padH = maxHeight
+                            PinPad(pinBuf, onDone = { go() }, maxPadHeight = padH)
+                        }
+                    } else {
+                        SecretField(secret, "รหัสผ่าน", Modifier.fillMaxWidth(), autoFocus = true, onDone = { go() })
+                    }
+                }
+                SwitchModeButton()
+                ActionButtons(compactBtn = compact)
+            }
+        }
     }
 }
 
@@ -233,21 +331,21 @@ fun UnlockScreen(model: VaultModel) {
 @Composable
 private fun VaultShortcuts(model: VaultModel) {
     val cur = model.vaultDir.absolutePath
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
         model.shortcuts.forEach { (name, path) ->
             val on = path == cur
-            Box(Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
+            Box(Modifier.height(30.dp).clip(RoundedCornerShape(15.dp))
                 .background(if (on) Palette.Accent else Palette.Panel)
                 .combinedClickable(onClick = { model.useShortcut(path) }, onLongClick = { model.removeShortcut(path) })
-                .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                Text((if (on) "✓ " else "🗄 ") + name, fontSize = 13.sp, color = Palette.Fg, maxLines = 1)
+                .padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                Text((if (on) "✓ " else "🗄 ") + name, fontSize = 12.sp, color = Palette.Fg, maxLines = 1)
             }
         }
         if (model.shortcuts.none { it.second == cur }) {
-            Box(Modifier.height(32.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Palette.Muted, RoundedCornerShape(16.dp))
-                .clickable { model.addShortcut() }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                Text("＋ บันทึกตู้นี้เป็นปุ่มลัด", fontSize = 13.sp, color = Palette.Muted, maxLines = 1)
+            Box(Modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).border(1.dp, Palette.Muted, RoundedCornerShape(15.dp))
+                .clickable { model.addShortcut() }.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                Text("＋ บันทึกตู้นี้เป็นปุ่มลัด", fontSize = 12.sp, color = Palette.Muted, maxLines = 1)
             }
         }
     }
@@ -256,29 +354,37 @@ private fun VaultShortcuts(model: VaultModel) {
 /** ปุ่มตัวเลขในแอป – ไม่เปิดคีย์บอร์ดของเครื่อง (คีย์บอร์ดภายนอกจึงไม่เห็นรหัสเลย) */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PinPad(buf: PinBuffer, onDone: () -> Unit) {
+private fun PinPad(buf: PinBuffer, onDone: () -> Unit, maxPadHeight: Dp = 310.dp) {
     var show by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { keyboard?.hide() }     // สลับมาจากโหมดคีย์บอร์ด → ปิดคีย์บอร์ดที่ค้างอยู่
     val view = LocalView.current
     val tap = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }   // สั่นเบาๆ ตอนกดแป้น (ไม่ต้องขอสิทธิ์เพิ่ม)
+    val tiny = maxPadHeight < 225.dp
+    val showLabel = maxPadHeight >= 195.dp
+    val labelH = if (showLabel) 16.dp else 0.dp
+    val dotsH = if (tiny) 32.dp else 40.dp
+    val rowPad = if (tiny) 2.dp else 3.dp
+    val keyH = ((maxPadHeight - labelH - dotsH - 4.dp - (rowPad * 8)) / 4).coerceIn(30.dp, 54.dp)
+    val numSp = if (keyH < 38.dp) 18.sp else if (keyH < 46.dp) 21.sp else 24.sp
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("รหัสผ่าน", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (show) buf.revealString() else "●".repeat(buf.length), color = Palette.Fg, fontSize = 22.sp,
+        if (showLabel) Text("รหัสผ่าน", fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().height(dotsH), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (show) buf.revealString() else "●".repeat(buf.length), color = Palette.Fg,
+                fontSize = if (tiny) 18.sp else 22.sp,
                 letterSpacing = if (show) 2.sp else 4.sp, maxLines = 1, textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f))
-            IconButton(onClick = { show = !show }) {
+            IconButton(onClick = { show = !show }, modifier = Modifier.size(if (tiny) 32.dp else 40.dp)) {
                 Icon(if (show) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "แสดงรหัส", tint = Palette.Muted)
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(if (tiny) 2.dp else 4.dp))
         val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "✓")
         keys.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = rowPad), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { k ->
                     val enabled = when (k) { "⌫", "✓" -> buf.length > 0; else -> true }
-                    Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(12.dp))
+                    Box(Modifier.weight(1f).height(keyH).clip(RoundedCornerShape(12.dp))
                         .background(if (k == "✓") Palette.Accent else Palette.Panel)
                         .combinedClickable(enabled = enabled,
                             onLongClick = { if (k == "⌫") { tap(); buf.clear() } },
@@ -291,7 +397,7 @@ private fun PinPad(buf: PinBuffer, onDone: () -> Unit) {
                                 }
                             }),
                         contentAlignment = Alignment.Center) {
-                        Text(k, fontSize = 24.sp, color = if (enabled) Palette.Fg else Palette.Muted)
+                        Text(k, fontSize = numSp, color = if (enabled) Palette.Fg else Palette.Muted)
                     }
                 }
             }

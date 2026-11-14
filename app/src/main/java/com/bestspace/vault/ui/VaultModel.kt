@@ -175,6 +175,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var keyMissing by mutableStateOf(false)
     var needsKey by mutableStateOf(false)
         private set
+    /** รูปแบบการจำไฟล์กุญแจของตู้ปัจจุบัน: "app" = เก็บในแอป (เข้ารหัส Keystore), "ref" = จำตำแหน่ง/URI, null = ไม่ได้จำไว้ */
+    var rememberedKeyMode by mutableStateOf<String?>(null)
+        private set
+    val appKeys = KeyfileStore(app)
     /** กำลังเปิด "ตู้หลอก" อยู่ (เปิดด้วยรหัสตู้หลอก) – หน้าตาเหมือนตู้จริงทุกอย่าง */
     var fakeSession by mutableStateOf(false)
         private set
@@ -244,11 +248,23 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val had = clearThumbs().isNotEmpty()
         if (had) System.gc()
     }
+    private fun rememberedModeFor(v: Vault): String? {
+        val fp = try { v.keyfileFp() } catch (_: Exception) { null } ?: return null
+        return when {
+            appKeys.has(fp) -> "app"
+            keyUriOf(fp) != null || prefs.getString("keypath_$fp", null) != null -> "ref"
+            else -> null
+        }
+    }
+
     private fun refreshNeedsKey() {
         val v = vault
         viewModelScope.launch(Dispatchers.IO) {
             val nk = try { v.needsKeyfile() } catch (_: Exception) { false }
-            withContext(Dispatchers.Main.immediate) { if (vault === v) needsKey = nk }
+            val rm = if (nk && !fakeSession) rememberedModeFor(v) else null
+            withContext(Dispatchers.Main.immediate) {
+                if (vault === v) { needsKey = nk; rememberedKeyMode = rm }
+            }
         }
     }
     /** ข้อความต้นไฟล์ .txt ที่แสดงในช่องแกลเลอรี – ถอดรหัสแค่ส่วนต้นในหน่วยความจำ ไม่เก็บลงดิสก์ ล้างตอนล็อค */
@@ -284,13 +300,20 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         it.device = deviceId; it.journal = journal; it.keyLocator = ::locateKey; it.genStore = gens
     }
 
-    // ตำแหน่งไฟล์กุญแจที่ผู้ใช้เลือก (ลายนิ้วมือ → URI) – เก็บแค่ตำแหน่ง ไม่ใช่ตัวกุญแจ
+    // ตำแหน่งไฟล์กุญแจที่ผู้ใช้เลือก (ลายนิ้วมือ → URI / path / หรือเก็บแบบเข้ารหัสในแอป)
     private fun keyUriOf(fp: String): Uri? = prefs.getString("key_$fp", null)?.let { Uri.parse(it) }
 
-    /** อ่านไฟล์กุญแจจากตำแหน่งที่จำไว้ทุกครั้งที่ปลดล็อค (คลาวด์ = ต้องเข้าถึงไฟล์ได้ตอนนั้น)
-     *  สิทธิ์ URI ถูกระบบถอนได้ (เช่น ซ่อนแอปด้วยตัวซ่อนแอปของเครื่อง) → ไฟล์ในเครื่อง/แฟลชไดรฟ์ อ่านตรงจากตำแหน่งไฟล์แทน */
+    private fun clearKeyRef(fp: String) {
+        keyUriOf(fp)?.let { old ->
+            try { app.contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        }
+        prefs.edit().remove("key_$fp").remove("keypath_$fp").commit()
+    }
+
+    /** อ่านไฟล์กุญแจที่จำไว้ทุกครั้งที่ปลดล็อค (ในตัวแอปที่เข้ารหัส Keystore / URI คลาวด์ / ตำแหน่งไฟล์บน SD card) */
     private fun locateKey(fp: String): ByteArray? =
-        keyUriOf(fp)?.let { readKeyUri(it) }
+        appKeys.load(fp)
+            ?: keyUriOf(fp)?.let { readKeyUri(it) }
             ?: prefs.getString("keypath_$fp", null)?.let { p -> readKeyFile(File(p))?.takeIf { Keyfiles.fp(it) == fp } }
 
     private fun readKeyUri(uri: Uri): ByteArray? = try {
@@ -302,9 +325,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     } catch (_: Exception) { null }
 
     private fun readKeyStream(s: java.io.InputStream): ByteArray? {
-        val b = ByteArray(65536); var n = 0
-        while (n < b.size) { val r = s.read(b, n, b.size - n); if (r < 0) break; n += r }
-        return Keyfiles.parse(String(b, 0, n, Charsets.UTF_8))
+        val b = ByteArray(65536)
+        return try {
+            var n = 0
+            while (n < b.size) { val r = s.read(b, n, b.size - n); if (r < 0) break; n += r }
+            Keyfiles.parse(String(b, 0, n, Charsets.UTF_8))
+        } finally {
+            Crypto.wipe(b)
+        }
     }
 
     /** ไฟล์ส่งออก/สำรองที่เขียนไม่เสร็จจากงานที่ถูกขัดจังหวะ → เขียนทับ+ลบ (ต้องมีสิทธิ์เข้าถึงไฟล์) */
@@ -634,6 +662,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         vault = newVault(dir)
         if (save) prefs.edit().putString("vault", dir.absolutePath).commit()
         keyMissing = false
+        rememberedKeyMode = null
         unlockMsg = null
         refreshWait()
         refreshNeedsKey()
@@ -754,9 +783,13 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             }
         } catch (e: KeyfileMissing) {
             keyMissing = true
-            unlockMsg = if (keyUriOf(e.fp) != null)
-                "🔑 อ่านไฟล์กุญแจจากตำแหน่งที่เลือกไว้ไม่ได้\n(ไม่มีเน็ต / ไฟล์ถูกย้ายหรือลบ / ถอดการ์ด?) ลองใหม่ หรือกด \"เลือกไฟล์กุญแจ…\" เพื่อเลือกใหม่"
-            else "🔑 ${e.message}\nกด \"เลือกไฟล์กุญแจ…\" เพื่อเลือกไฟล์กุญแจ"
+            unlockMsg = when {
+                appKeys.has(e.fp) ->
+                    "🔑 ถอดรหัสไฟล์กุญแจที่จำไว้ในแอปไม่ได้ (ระบบรีเซ็ตคีย์ความปลอดภัย?) – กด \"เลือกไฟล์กุญแจ…\" เพื่อเลือกใหม่"
+                keyUriOf(e.fp) != null ->
+                    "🔑 อ่านไฟล์กุญแจจากตำแหน่งที่เลือกไว้ไม่ได้\n(ไม่มีเน็ต / ไฟล์ถูกย้ายหรือลบ / ถอดการ์ด?) ลองใหม่ หรือกด \"เลือกไฟล์กุญแจ…\" เพื่อเลือกใหม่"
+                else -> "🔑 ${e.message}\nกด \"เลือกไฟล์กุญแจ…\" เพื่อเลือกไฟล์กุญแจ"
+            }
             return@flow
         } finally { Crypto.wipe(pw) }
         if (res == "wrong") {
@@ -873,44 +906,112 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * เลือกไฟล์กุญแจ แล้วจำตำแหน่งไว้ (แฟลชไดรฟ์ / SD card / ไดรฟ์คลาวด์) อ่านจากที่นั่นทุกครั้งที่ปลดล็อค
-     * ไม่คัดลอกมาไว้ในเครื่อง – กุญแจจึงอยู่คนละที่กับตู้ จนกว่าจะเลือกไฟล์ใหม่
+     * เลือกไฟล์กุญแจ:
+     *  • ไฟล์ในเครื่อง/SD card/แฟลชไดรฟ์ → จำตำแหน่งไว้ (อ่านจากที่นั่นทุกครั้ง)
+     *  • ไฟล์จากคลาวด์ / แอปที่ไม่ให้จำสิทธิ์ถาวร → เสนอเก็บในตัวแอป (เข้ารหัสด้วย Android Keystore)
      */
     fun importKeyfile() = flow {
         val uri = pickDocs(arrayOf("*/*"), false).firstOrNull() ?: return@flow
         val sec = task("กำลังอ่านไฟล์กุญแจ…") { readKeyUri(uri) }
             ?: throw VaultException("อ่านไฟล์ไม่ได้ หรือไฟล์นี้ไม่ใช่ไฟล์กุญแจของ BestSpace")
-        val fp = Keyfiles.fp(sec)
-        val want = vault.keyfileFp()
-        if (want != null && fp != want) {
-            Crypto.wipe(sec)
-            throw VaultException("ไฟล์กุญแจนี้ไม่ใช่ของตู้นี้\n(ของตู้นี้: $want • ไฟล์นี้: $fp)")
-        }
-        val held = try {
-            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); true
-        } catch (_: Exception) { false }
-        if (!held) {
-            // ผู้ให้บริการไฟล์นี้ไม่ยอมให้จำสิทธิ์ (บางแอปคลาวด์) → ทางเลือกเดียวคือคัดลอกมาไว้ในเครื่อง
-            val copy = show(AskConfirm("ไฟล์กุญแจ", "แอปที่เก็บไฟล์นี้ไม่อนุญาตให้จำตำแหน่งไว้ใช้ครั้งหน้า\n\n" +
-                "คัดลอกไฟล์กุญแจมาไว้ในเครื่องแทนไหม? (กุญแจจะอยู่ในเครื่องเดียวกับตู้)", "คัดลอก", "ยกเลิก"))
-            if (!copy) { Crypto.wipe(sec); return@flow }
-            val dest = try { task("กำลังคัดลอกไฟล์กุญแจ…") { Keyfiles.install(Storage.keyDir(), sec) } } finally { Crypto.wipe(sec) }
+        try {
+            val fp = Keyfiles.fp(sec)
+            val want = vault.keyfileFp()
+            if (want != null && fp != want) {
+                throw VaultException("ไฟล์กุญแจนี้ไม่ใช่ของตู้นี้\n(ของตู้นี้: $want • ไฟล์นี้: $fp)")
+            }
+            val localFile = try { Storage.docToFile(app, uri)?.takeIf { it.isFile } } catch (_: Exception) { null }
+            val held = try {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); true
+            } catch (_: Exception) { false }
+
+            val saveInApp: Boolean = when {
+                !held && localFile == null -> {
+                    val ok = show(AskConfirm(
+                        "ไฟล์กุญแจ",
+                        "แอปที่เก็บไฟล์นี้ไม่อนุญาตให้จำตำแหน่งถาวร\n\n" +
+                            "เก็บไฟล์กุญแจไว้ในตัวแอป (เข้ารหัสด้วยระบบความปลอดภัยของเครื่อง) " +
+                            "เพื่อเปิดตู้นี้ได้โดยไม่ต้องเลือกใหม่ไหม?\n\n" +
+                            "• แอปอื่นเข้าถึงไม่ได้ และนำออกไปใช้เครื่องอื่นไม่ได้\n" +
+                            "• ยังต้องใส่รหัสผ่านของตู้ทุกครั้ง และสั่ง \"ลืมกุญแจที่จำไว้\" ได้ตลอด",
+                        "เก็บในแอป (เข้ารหัส)", "ยกเลิก",
+                    ))
+                    if (!ok) return@flow
+                    true
+                }
+                !held && localFile != null -> false
+                localFile == null -> {
+                    val c = show(AskChoice(
+                        "ไฟล์กุญแจจากคลาวด์",
+                        "ต้องการจำไฟล์กุญแจนี้แบบไหน?\n\n" +
+                            "• เก็บในแอป (เข้ารหัส): เปิดตู้ได้ทันทีไม่ต้องเลือกใหม่แม้ไม่มีเน็ต แอปอื่นเข้าไม่ถึง (ยังใช้รหัสผ่านทุกครั้ง)\n" +
+                            "• จำเฉพาะตำแหน่งคลาวด์: ไม่เก็บกุญแจไว้ในเครื่อง ต้องเข้าถึงคลาวด์ได้ทุกครั้ง (บางแอปอาจต้องเลือกใหม่หลังล็อค)",
+                        "เก็บในแอป (เข้ารหัส)",
+                        "จำเฉพาะตำแหน่งคลาวด์",
+                    )) ?: return@flow
+                    c
+                }
+                else -> false
+            }
+
+            if (saveInApp) {
+                task("กำลังเข้ารหัสเก็บไฟล์กุญแจในแอป…") { appKeys.save(fp, sec) }
+                clearKeyRef(fp)
+                val localCopy = Keyfiles.find(Storage.keyDir(), fp)
+                keyMissing = false
+                rememberedKeyMode = "app"
+                unlockMsg = "✓ เก็บไฟล์กุญแจไว้ในแอปแล้ว (เข้ารหัส) – เปิดตู้นี้ได้เลยโดยไม่ต้องเลือกใหม่" +
+                    (if (localCopy != null) { Crypto.wipe(localCopy); "\n⚠ ยังมีสำเนากุญแจในที่เก็บข้อมูลหลัก (ข้างตู้) – ลบเองถ้าต้องการให้เก็บเฉพาะในแอป" } else "")
+                return@flow
+            }
+
+            appKeys.forget(fp)
+            if (held) {
+                keyUriOf(fp)?.takeIf { it != uri }?.let { old ->       // ปล่อยสิทธิ์ตำแหน่งเดิม
+                    try { app.contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                }
+            }
+            val path = localFile?.absolutePath
+            prefs.edit().apply {
+                if (held) putString("key_$fp", uri.toString()) else remove("key_$fp")
+                if (path != null) putString("keypath_$fp", path) else remove("keypath_$fp")
+            }.commit()
+            val localCopy = Keyfiles.find(Storage.keyDir(), fp)
             keyMissing = false
-            unlockMsg = "✓ คัดลอกไฟล์กุญแจแล้ว (${dest.name}) – ใส่รหัสผ่านเพื่อเปิดตู้"
-            return@flow
+            rememberedKeyMode = "ref"
+            unlockMsg = "✓ จำตำแหน่งไฟล์กุญแจแล้ว – จะอ่านจากที่นั่นทุกครั้ง (ไม่คัดลอกมาไว้ในเครื่อง) ใส่รหัสผ่านเพื่อเปิดตู้" +
+                (if (localCopy != null) { Crypto.wipe(localCopy); "\n⚠ ยังมีสำเนากุญแจในที่เก็บข้อมูลหลัก (ข้างตู้) – ลบเองถ้าต้องการให้กุญแจอยู่ที่เดียว" } else "")
+        } finally {
+            Crypto.wipe(sec)
         }
-        val local = Keyfiles.find(Storage.keyDir(), fp)
-        Crypto.wipe(sec)
-        keyUriOf(fp)?.takeIf { it != uri }?.let { old ->       // ปล่อยสิทธิ์ตำแหน่งเดิม
-            try { app.contentResolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+    }
+
+    fun forgetRememberedKeyfile() = flow {
+        val fp = try { vault.keyfileFp() } catch (_: Exception) { null } ?: return@flow
+        val mode = rememberedModeFor(vault) ?: return@flow
+        val desc = if (mode == "app")
+            "ลบไฟล์กุญแจที่เก็บแบบเข้ารหัสไว้ในตัวแอป (ลายนิ้วมือ $fp)?\n\n" +
+                "• หลังลบแล้ว จะต้องเลือกไฟล์กุญแจใหม่ในครั้งถัดไป (หรือมีไฟล์กุญแจอยู่ที่เดิม)\n" +
+                "• ไฟล์กุญแจต้นฉบับบนคลาวด์/แฟลชไดรฟ์ไม่ถูกลบ"
+        else
+            "ลืมตำแหน่งไฟล์กุญแจที่จำไว้สำหรับตู้นี้ (ลายนิ้วมือ $fp)?\n\n" +
+                "• ไฟล์กุญแจจริงไม่ถูกลบ เพียงแต่แอปจะไม่จำตำแหน่งไว้อีก"
+        if (!show(AskConfirm("ลืมไฟล์กุญแจที่จำไว้", desc, "ลืมเลย", danger = true))) return@flow
+        val hadLocal = task("กำลังลบข้อมูลกุญแจที่จำไว้…") {
+            appKeys.forget(fp)
+            clearKeyRef(fp)
+            val local = Keyfiles.find(Storage.keyDir(), fp)
+            if (local != null) { Crypto.wipe(local); true } else false
         }
-        // จำตำแหน่งไฟล์จริงไว้ด้วย (ถ้าเป็นไฟล์ในเครื่อง/แฟลชไดรฟ์) – ใช้ต่อได้แม้ระบบถอนสิทธิ์ URI
-        val path = try { Storage.docToFile(app, uri)?.takeIf { it.isFile }?.absolutePath } catch (_: Exception) { null }
-        prefs.edit().putString("key_$fp", uri.toString())
-            .apply { if (path != null) putString("keypath_$fp", path) else remove("keypath_$fp") }.commit()
-        keyMissing = false
-        unlockMsg = "✓ จำตำแหน่งไฟล์กุญแจแล้ว – จะอ่านจากที่นั่นทุกครั้ง (ไม่คัดลอกมาไว้ในเครื่อง) ใส่รหัสผ่านเพื่อเปิดตู้" +
-            (if (local != null) { Crypto.wipe(local); "\n⚠ ยังมีสำเนากุญแจในที่เก็บข้อมูลหลัก (ข้างตู้) – ลบเองถ้าต้องการให้กุญแจอยู่ที่เดียว" } else "")
+        rememberedKeyMode = null
+        if (vault.isUnlocked) {
+            notice = "✓ ลืมไฟล์กุญแจที่จำไว้แล้ว" +
+                if (hadLocal) " (ยังพบ bestspace.key ในที่เก็บข้อมูลหลัก)" else ""
+        } else {
+            keyMissing = !hadLocal
+            unlockMsg = "✓ ลืมไฟล์กุญแจที่จำไว้แล้ว" +
+                if (hadLocal) "\n(ยังพบไฟล์กุญแจในที่เก็บข้อมูลหลัก)" else " – ครั้งหน้ากด \"เลือกไฟล์กุญแจ…\" เพื่อเลือกใหม่"
+        }
     }
 
     fun addKeyfile() = flow {
@@ -1933,9 +2034,19 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun securityInfo() = flow {
         val vault = if (fakeSession) newVault(vaultDir) else this@VaultModel.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
+        val kfStatus = if (!vault.needsKeyfile()) "ไม่ได้ใช้"
+        else vault.keyfilePath()?.path
+            ?: vault.keyfileFp()?.let { fp ->
+                when {
+                    appKeys.has(fp) -> "เก็บในตัวแอป (เข้ารหัส Android Keystore)"
+                    keyUriOf(fp) != null -> "ตำแหน่งที่เลือกไว้: ${Uri.decode(keyUriOf(fp)?.lastPathSegment ?: "")}"
+                    prefs.getString("keypath_$fp", null) != null -> "ตำแหน่งที่เลือกไว้: ${prefs.getString("keypath_$fp", null)}"
+                    else -> null
+                }
+            } ?: "ไม่พบ!"
         show(AskInfo("ความปลอดภัย",
             "BestSpace v${appVersion(app)}  •  by Northxbar\n\n" +
-            "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: ${if (vault.needsKeyfile()) (vault.keyfilePath()?.path ?: vault.keyfileFp()?.let { keyUriOf(it) }?.let { "ตำแหน่งที่เลือกไว้: ${Uri.decode(it.lastPathSegment ?: "")}" } ?: "ไม่พบ!") else "ไม่ได้ใช้"}\n\n" +
+            "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: $kfStatus\n\n" +
                 "• เข้ารหัส AES-256-GCM ทุกไฟล์ (คีย์แยกต่อไฟล์) • รหัสผ่าน: scrypt (N=2^17)\n" +
                 "• ดู/เล่น/แก้ไขในแอป: ถอดรหัสในหน่วยความจำเท่านั้น ไม่มีไฟล์ถอดรหัสลงเครื่อง\n" +
                 "• ห้ามแคปหน้าจอ/อัดหน้าจอ • ภาพในหน้าแอปล่าสุดเป็นสีดำ\n" +
