@@ -164,23 +164,29 @@ private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPre
     var menu by remember { mutableStateOf(false) }
     val ts = model.textSession
     val dirty = cur.text && ts != null && ts.dirty
-    Row(modifier.fillMaxWidth().background(Color(0xCC000000)).padding(horizontal = 4.dp, vertical = 2.dp),
+    val isVideo = cur.kind == "video"
+    Row(modifier.fillMaxWidth().background(if (isVideo) Color.Transparent else Color(0x66000000))
+        .padding(start = if (isVideo) 12.dp else 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { model.closeViewer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = Color.White) }
-        Column(Modifier.weight(1f)) {
+        if (!isVideo) {
+            IconButton(onClick = { model.closeViewer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = Color.White) }
+        }
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text((if (dirty) "● " else "") + cur.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium)
-            Text("${page + 1} / $total  •  ${Mime.humanSize(cur.size)}", color = Color.LightGray, fontSize = 12.sp)
+                fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+            Text("  •  ${Mime.humanSize(cur.size)}", color = Color.LightGray, fontSize = 12.sp, maxLines = 1)
         }
-        if (cur.text) {
-            IconButton(onClick = onPrev, enabled = page > 0) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "ก่อนหน้า", tint = Color.White) }
-            IconButton(onClick = onNext, enabled = page < total - 1) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "ถัดไป", tint = Color.White) }
-            IconButton(onClick = { model.textSession?.let { model.saveText(it, quiet = false) } }, enabled = dirty) {
-                Icon(Icons.Filled.Save, "บันทึก", tint = if (dirty) Palette.Accent else Color.Gray)
+        if (!isVideo) {
+            if (cur.text) {
+                IconButton(onClick = onPrev, enabled = page > 0) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "ก่อนหน้า", tint = Color.White) }
+                IconButton(onClick = onNext, enabled = page < total - 1) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "ถัดไป", tint = Color.White) }
+                IconButton(onClick = { model.textSession?.let { model.saveText(it, quiet = false) } }, enabled = dirty) {
+                    Icon(Icons.Filled.Save, "บันทึก", tint = if (dirty) Palette.Accent else Color.Gray)
+                }
             }
+            IconButton(onClick = { model.shareItems(listOf(cur.id)) }) { Icon(Icons.Filled.Share, "แชร์ .bsx", tint = Color.White) }
+            IconButton(onClick = { model.delete(listOf(cur.id)) }) { Icon(Icons.Filled.Delete, "ลบ", tint = Palette.Danger) }
         }
-        IconButton(onClick = { model.shareItems(listOf(cur.id)) }) { Icon(Icons.Filled.Share, "แชร์ .bsx", tint = Color.White) }
-        IconButton(onClick = { model.delete(listOf(cur.id)) }) { Icon(Icons.Filled.Delete, "ลบ", tint = Palette.Danger) }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู", tint = Color.White) }
             DropdownMenu(menu, { menu = false }) {
@@ -189,6 +195,7 @@ private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPre
                 MenuItem("✏ เปลี่ยนชื่อ…") { menu = false; model.rename(cur.id) }
                 MenuItem("📁 ย้ายไปโฟลเดอร์…") { menu = false; model.move(listOf(cur.id)) }
                 MenuItem("ℹ ข้อมูลไฟล์") { menu = false; model.fileInfo(cur.id) }
+                MenuItem("🗑 ลบ") { menu = false; model.delete(listOf(cur.id)) }
             }
         }
     }
@@ -207,14 +214,14 @@ private fun clampOffset(o: Offset, size: IntSize, s: Float): Offset {
 }
 
 /** แตะ = ซ่อน/แสดงแถบควบคุม • แตะสองครั้ง = ซูม 2.5 เท่าตรงจุดที่แตะ / กลับพอดีจอ • สองนิ้ว = ซูม • ลาก (ตอนซูม) = เลื่อน */
-/** onDoubleTap: ถ้าระบุ แตะสองครั้งจะเรียกอันนี้แทนการซูม (วิดีโอ = เล่น/หยุด) – ยังซูมด้วยสองนิ้วได้ */
+/** onDoubleTap: ถ้าระบุ แตะสองครั้งจะเรียกอันนี้แทนการซูม – ยังซูมด้วยสองนิ้วได้ */
 fun Modifier.zoomGestures(z: ZoomState, onTap: () -> Unit, onZoom: (Boolean) -> Unit,
-                          onDoubleTap: (() -> Unit)? = null): Modifier = this
+                          onDoubleTap: ((Offset, IntSize) -> Unit)? = null): Modifier = this
     .pointerInput(z) {
         detectTapGestures(
             onTap = { onTap() },
             onDoubleTap = { p ->
-                if (onDoubleTap != null) onDoubleTap()
+                if (onDoubleTap != null) onDoubleTap(p, size)
                 else if (z.scale > 1f) { z.scale = 1f; z.offset = Offset.Zero; onZoom(false) }
                 else {
                     val s = 2.5f
@@ -352,7 +359,18 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
 
     Box(Modifier.fillMaxSize()) {
         if (isVideo) {
-            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom, onDoubleTap = { if (!ended) playPause() }), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().zoomGestures(z, onTap, onZoom, onDoubleTap = { p, sz ->
+                if (p.x < sz.width / 2f) {
+                    val target = (player.currentPosition - 5_000).coerceAtLeast(0)
+                    player.seekTo(target)
+                    pos = target
+                } else {
+                    val curPos = player.currentPosition.coerceAtLeast(0)
+                    val target = if (dur > 0) minOf(dur, curPos + 5_000) else curPos + 5_000
+                    player.seekTo(target)
+                    pos = target
+                }
+            }), contentAlignment = Alignment.Center) {
                 val ar = if (vw > 0 && vh > 0) (vw * par / vh).coerceIn(0.1f, 10f) else 16f / 9f
                 AndroidView(
                     factory = { c -> TextureView(c).also { tv -> player.setVideoTextureView(tv) } },
@@ -379,7 +397,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(16.dp))
         }
         if (chrome || !isVideo) {
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xCC000000))
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000))
                 .padding(horizontal = 8.dp, vertical = 4.dp)) {
                 val frac = dragging ?: if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
                 Slider(
