@@ -1407,6 +1407,18 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     /** ไฟล์ของตู้เอง (ในโฟลเดอร์ตู้) หรือไฟล์กุญแจ – ห้ามนำเข้า/ลบ (ลบแล้วตู้เปิดไม่ได้อีก) */
     fun isVaultOwnFile(f: File?): Boolean = isVaultOwn(f)
 
+    fun vaultRootPaths(): List<String> = listOfNotNull(
+        try { vault.root.canonicalPath } catch (_: Exception) { null },
+        vault.root.absolutePath,
+    ).distinct()
+
+    fun isVaultOwnPath(path: String?, name: String?, vaultRoots: List<String>): Boolean {
+        val n = (name ?: path?.substringAfterLast('/') ?: "").lowercase()
+        if (n.startsWith("bestspace") && n.endsWith(".key")) return true
+        if (path.isNullOrEmpty()) return false
+        return vaultRoots.any { r -> path == r || path.startsWith("$r/") }
+    }
+
     private fun isVaultOwn(f: File?): Boolean {
         if (f == null) return false
         val p = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }

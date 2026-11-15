@@ -1,5 +1,6 @@
 package com.bestspace.vault.ui
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
@@ -8,6 +9,8 @@ import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
@@ -107,6 +110,9 @@ import androidx.compose.ui.unit.sp
 import androidx.exifinterface.media.ExifInterface
 import com.bestspace.vault.core.Mime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -128,8 +134,8 @@ class AskInAppPick(val mode: PickMode) : Ask<InAppPickResult?>()
 
 private data class PickerMediaItem(
     val key: String,
-    val uri: Uri,
-    val file: File?,
+    val mediaId: Long,
+    val path: String?,
     val name: String,
     val mime: String,
     val size: Long,
@@ -138,13 +144,26 @@ private data class PickerMediaItem(
     val isVideo: Boolean,
     val bucketId: String,
     val bucketName: String,
-)
+) {
+    val uri: Uri
+        get() = ContentUris.withAppendedId(
+            if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            mediaId,
+        )
+}
 
 private data class PickerAlbum(
     val id: String,
     val name: String,
     val count: Int,
     val cover: PickerMediaItem,
+)
+
+private data class PickerDirEntry(
+    val file: File,
+    val isDir: Boolean,
+    val size: Long,
+    val modifiedMs: Long,
 )
 
 private data class PickerCandidate(
@@ -156,8 +175,10 @@ private data class PickerCandidate(
     val uri: Uri?,
     val isVideo: Boolean,
     val durationMs: Long = 0L,
+    val path: String? = null,
 ) {
-    fun toSource(): Source = Source(name, size, mime, file, uri, emptyList())
+    fun resolveFile(): File? = file ?: path?.let { File(it) }?.takeIf { it.isFile && it.canRead() }
+    fun toSource(): Source = Source(name, size, mime, resolveFile(), uri, emptyList())
 }
 
 private class PickerThumbStore {
@@ -167,11 +188,11 @@ private class PickerThumbStore {
 
     fun cached(key: String): ImageBitmap? = cache.get(key)
 
-    suspend fun load(ctx: Context, key: String, uri: Uri?, file: File?, isVideo: Boolean): ImageBitmap? {
+    suspend fun load(ctx: Context, key: String, uri: Uri?, file: File?, path: String?, isVideo: Boolean): ImageBitmap? {
         cache.get(key)?.let { return it }
         return gate.withPermit {
             cache.get(key)?.let { return@withPermit it }
-            val bmp = withContext(Dispatchers.IO) { decodePickerThumb(ctx, uri, file, isVideo) } ?: return@withPermit null
+            val bmp = withContext(Dispatchers.IO) { decodePickerThumb(ctx, uri, file, path, isVideo) } ?: return@withPermit null
             bitmaps.add(bmp)
             val img = bmp.asImageBitmap()
             cache.put(key, img)
@@ -186,13 +207,13 @@ private class PickerThumbStore {
     }
 }
 
-private fun decodePickerThumb(ctx: Context, uri: Uri?, file: File?, isVideo: Boolean): Bitmap? {
+private fun decodePickerThumb(ctx: Context, uri: Uri?, file: File?, path: String?, isVideo: Boolean): Bitmap? {
     if (uri != null && Build.VERSION.SDK_INT >= 29) {
         try {
             return ctx.contentResolver.loadThumbnail(uri, Size(280, 280), null)
         } catch (_: Exception) {}
     }
-    val f = file?.takeIf { it.isFile && it.canRead() } ?: return null
+    val f = (file ?: path?.let { File(it) })?.takeIf { it.isFile && it.canRead() } ?: return null
     return if (isVideo) {
         val mmr = MediaMetadataRetriever()
         try {
@@ -230,7 +251,7 @@ private fun decodePickerThumb(ctx: Context, uri: Uri?, file: File?, isVideo: Boo
 }
 
 private fun decodePickerPreview(ctx: Context, c: PickerCandidate): Bitmap? {
-    val f = c.file?.takeIf { it.isFile && it.canRead() }
+    val f = c.resolveFile()
     if (c.isVideo) {
         if (f != null) {
             val mmr = MediaMetadataRetriever()
@@ -296,74 +317,125 @@ private fun rotateBitmap(b: Bitmap, orient: Int): Bitmap {
     return out
 }
 
-private fun queryDeviceMedia(ctx: Context, model: VaultModel): Pair<List<PickerMediaItem>, List<PickerAlbum>> {
-    val items = ArrayList<PickerMediaItem>()
-    val filesUri = MediaStore.Files.getContentUri("external")
+private fun queryMediaTable(
+    ctx: Context,
+    model: VaultModel,
+    vaultRoots: List<String>,
+    isVideo: Boolean,
+    limit: Int?,
+    sig: CancellationSignal? = null,
+): Pair<List<PickerMediaItem>, Boolean> {
+    val out = ArrayList<PickerMediaItem>(limit ?: 256)
+    val tableUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
     @Suppress("DEPRECATION")
     val dataCol = MediaStore.MediaColumns.DATA
-    val proj = arrayOf(
-        MediaStore.Files.FileColumns._ID,
-        MediaStore.Files.FileColumns.MEDIA_TYPE,
-        MediaStore.Files.FileColumns.DISPLAY_NAME,
-        MediaStore.Files.FileColumns.MIME_TYPE,
-        MediaStore.Files.FileColumns.SIZE,
-        MediaStore.Files.FileColumns.DATE_MODIFIED,
-        dataCol,
-        MediaStore.Images.Media.BUCKET_ID,
-        MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-        MediaStore.Video.Media.DURATION,
-    )
-    val sel = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
-    val args = arrayOf(
-        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
-        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
-    )
-    val sort = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC, ${MediaStore.Files.FileColumns._ID} DESC"
+    val proj = if (isVideo) {
+        arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            dataCol,
+            MediaStore.Video.Media.BUCKET_ID,
+            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Video.Media.DURATION,
+        )
+    } else {
+        arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            dataCol,
+            MediaStore.Images.Media.BUCKET_ID,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+        )
+    }
+    var rawRows = 0
     try {
-        ctx.contentResolver.query(filesUri, proj, sel, args, sort)?.use { c ->
-            val iId = c.getColumnIndex(MediaStore.Files.FileColumns._ID)
-            val iType = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
-            val iName = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
-            val iMime = c.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
-            val iSize = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
-            val iMod = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
-            val iData = c.getColumnIndex(dataCol)
-            val iBid = c.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
-            val iBname = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
-            val iDur = c.getColumnIndex(MediaStore.Video.Media.DURATION)
-            while (c.moveToNext()) {
-                val id = if (iId >= 0) c.getLong(iId) else continue
-                val mtype = if (iType >= 0) c.getInt(iType) else continue
-                val isVid = mtype == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
-                val path = if (iData >= 0) c.getString(iData) else null
-                val f = path?.let { File(it) }?.takeIf { it.isFile && it.canRead() }
-                if (f != null && model.isVaultOwnFile(f)) continue
-                val size = f?.length() ?: (if (iSize >= 0) c.getLong(iSize) else 0L)
-                if (size <= 0L && f == null) continue
-                val uri = ContentUris.withAppendedId(
-                    if (isVid) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    id,
+        val cursor = if (limit != null && Build.VERSION.SDK_INT >= 30) {
+            val bundle = Bundle().apply {
+                putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+                putStringArray(
+                    ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                    arrayOf(MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns._ID),
                 )
-                val name = f?.name ?: (if (iName >= 0) c.getString(iName) else null) ?: "media_$id"
+                putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            }
+            ctx.contentResolver.query(tableUri, proj, bundle, sig)
+        } else {
+            val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns._ID} DESC" +
+                if (limit != null) " LIMIT $limit" else ""
+            ctx.contentResolver.query(tableUri, proj, null, null, sort, sig)
+        }
+        cursor?.use { c ->
+            val iId = c.getColumnIndex(MediaStore.MediaColumns._ID)
+            val iName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val iMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            val iSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val iMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+            val iData = c.getColumnIndex(dataCol)
+            val iBid = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.BUCKET_ID else MediaStore.Images.Media.BUCKET_ID)
+            val iBname = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.BUCKET_DISPLAY_NAME else MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val iDur = if (isVideo) c.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+            while (c.moveToNext()) {
+                if (sig?.isCanceled == true) break
+                rawRows++
+                val id = if (iId >= 0) c.getLong(iId) else continue
+                val path = if (iData >= 0) c.getString(iData) else null
+                val rawName = if (iName >= 0) c.getString(iName) else null
+                val name = rawName ?: path?.substringAfterLast('/')?.takeIf { it.isNotEmpty() } ?: "media_$id"
+                if (model.isVaultOwnPath(path, name, vaultRoots)) continue
+                val size = if (iSize >= 0) c.getLong(iSize) else 0L
+                if (size <= 0L) continue
                 val mime = (if (iMime >= 0) c.getString(iMime) else null)
-                    ?: (if (isVid) "video/*" else "image/*")
+                    ?: (if (isVideo) "video/*" else "image/*")
                 val mod = if (iMod >= 0) c.getLong(iMod) else 0L
-                val dur = if (isVid && iDur >= 0) c.getLong(iDur) else 0L
+                val dur = if (isVideo && iDur >= 0) c.getLong(iDur) else 0L
                 val bid = (if (iBid >= 0) c.getString(iBid) else null) ?: "other"
+                val parentName = path?.substringBeforeLast('/', "")?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
                 val bname = (if (iBname >= 0) c.getString(iBname) else null)?.takeIf { it.isNotBlank() }
-                    ?: f?.parentFile?.name ?: "อื่นๆ"
-                val key = f?.let { "f:${it.absolutePath}" } ?: "u:$uri"
-                items.add(PickerMediaItem(key, uri, f, name, mime, size, mod, dur, isVid, bid, bname))
+                    ?: parentName ?: "อื่นๆ"
+                val key = if (!path.isNullOrEmpty()) "f:$path" else if (isVideo) "v:$id" else "i:$id"
+                out.add(PickerMediaItem(key, id, path, name, mime, size, mod, dur, isVideo, bid, bname))
+                if (limit != null && rawRows >= limit) break
             }
         }
     } catch (_: Exception) {}
+    return out to (limit != null && rawRows >= limit)
+}
 
+private fun buildAlbums(items: List<PickerMediaItem>): List<PickerAlbum> {
     val byAlbum = LinkedHashMap<String, ArrayList<PickerMediaItem>>()
     for (it in items) byAlbum.getOrPut(it.bucketId) { ArrayList() }.add(it)
-    val albums = byAlbum.entries.map { (id, list) ->
+    return byAlbum.entries.map { (id, list) ->
         PickerAlbum(id, list.first().bucketName, list.size, list.first())
     }.sortedByDescending { it.count }
-    return items to albums
+}
+
+private suspend fun queryMediaParallel(
+    ctx: Context,
+    model: VaultModel,
+    vaultRoots: List<String>,
+    limit: Int?,
+): Triple<List<PickerMediaItem>, List<PickerAlbum>, Boolean> = coroutineScope {
+    val sig = CancellationSignal()
+    try {
+        val imgJob = async(Dispatchers.IO) { queryMediaTable(ctx, model, vaultRoots, isVideo = false, limit = limit, sig = sig) }
+        val vidJob = async(Dispatchers.IO) { queryMediaTable(ctx, model, vaultRoots, isVideo = true, limit = limit, sig = sig) }
+        val (imgs, imgMore) = imgJob.await()
+        val (vids, vidMore) = vidJob.await()
+        val merged = ArrayList<PickerMediaItem>(imgs.size + vids.size).apply {
+            addAll(imgs)
+            addAll(vids)
+            sortWith(compareByDescending<PickerMediaItem> { it.modifiedSec }.thenByDescending { it.mediaId })
+        }
+        Triple(merged, buildAlbums(merged), imgMore || vidMore)
+    } finally {
+        sig.cancel()
+    }
 }
 
 private fun storageRoots(ctx: Context): List<Pair<String, File>> {
@@ -437,46 +509,66 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
         pickedOrder.clear()
     }
 
-    // โหลดรายการสื่อจาก MediaStore เมื่อเป็น PickMode.MEDIA
+    // โหลดรายการสื่อจาก MediaStore แบบ 2 จังหวะ (ขึ้น 160 รายการล่าสุดทันที แล้วค่อยเติมส่วนที่เหลือในพื้นหลัง)
+    val vaultRoots = remember(model) { model.vaultRootPaths() }
     var mediaLoading by remember { mutableStateOf(a.mode == PickMode.MEDIA) }
+    var mediaMoreLoading by remember { mutableStateOf(false) }
     var allMedia by remember { mutableStateOf<List<PickerMediaItem>>(emptyList()) }
     var albums by remember { mutableStateOf<List<PickerAlbum>>(emptyList()) }
     LaunchedEffect(a.mode, refreshEpoch) {
         if (a.mode == PickMode.MEDIA) {
             mediaLoading = true
-            val (items, albs) = withContext(Dispatchers.IO) { queryDeviceMedia(ctx, model) }
-            allMedia = items
-            albums = albs
+            mediaMoreLoading = false
+            val (fastItems, fastAlbums, hasMore) = queryMediaParallel(ctx, model, vaultRoots, limit = 160)
+            ensureActive()
+            allMedia = fastItems
+            albums = fastAlbums
             mediaLoading = false
+            if (hasMore) {
+                mediaMoreLoading = true
+                try {
+                    val (fullItems, fullAlbums, _) = queryMediaParallel(ctx, model, vaultRoots, limit = null)
+                    ensureActive()
+                    allMedia = fullItems
+                    albums = fullAlbums
+                } finally {
+                    mediaMoreLoading = false
+                }
+            }
         }
     }
 
-    // โหลดรายการไฟล์ใน currentDir เมื่อ browseFolders == true
-    var dirFiles by remember { mutableStateOf<List<File>>(emptyList()) }
-    var dirSubCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    // โหลดรายการไฟล์ใน currentDir เมื่อ browseFolders == true (ไม่สแกน f.list() โฟลเดอร์ย่อยล่วงหน้า)
+    var dirFiles by remember { mutableStateOf<List<PickerDirEntry>>(emptyList()) }
+    var dirFileCount by remember { mutableIntStateOf(0) }
     var dirLoading by remember { mutableStateOf(false) }
     LaunchedEffect(browseFolders, currentDir, refreshEpoch, bsxOnly) {
         if (browseFolders) {
             dirLoading = true
-            val (sorted, counts) = withContext(Dispatchers.IO) {
-                val raw = currentDir.listFiles()?.toList() ?: emptyList()
-                val filtered = raw.filter { f ->
-                    if (!f.canRead() || model.isVaultOwnFile(f)) return@filter false
-                    if (f.isDirectory) return@filter true
-                    when (a.mode) {
-                        PickMode.FOLDER -> false
-                        PickMode.BSX -> !bsxOnly || f.name.endsWith(".bsx", ignoreCase = true)
-                        else -> true
+            val (entries, fCount) = withContext(Dispatchers.IO) {
+                val raw = currentDir.listFiles() ?: emptyArray()
+                val out = ArrayList<PickerDirEntry>(raw.size)
+                var regFiles = 0
+                for (f in raw) {
+                    if (model.isVaultOwnPath(f.absolutePath, f.name, vaultRoots)) continue
+                    val isDir = f.isDirectory
+                    if (!isDir) {
+                        if (f.isFile) regFiles++
+                        when (a.mode) {
+                            PickMode.FOLDER -> continue
+                            PickMode.BSX -> if (bsxOnly && !f.name.endsWith(".bsx", ignoreCase = true)) continue
+                            else -> {}
+                        }
                     }
-                }.sortedWith(compareBy<File>({ !it.isDirectory }, { -it.lastModified() }, { it.name.lowercase() }))
-                val cmap = HashMap<String, Int>()
-                for (f in filtered) {
-                    if (f.isDirectory) cmap[f.absolutePath] = runCatching { f.list()?.size ?: 0 }.getOrDefault(0)
+                    if (!f.canRead()) continue
+                    out.add(PickerDirEntry(f, isDir, if (isDir) 0L else f.length(), f.lastModified()))
                 }
-                filtered to cmap
+                out.sortWith(compareBy<PickerDirEntry>({ !it.isDir }, { -it.modifiedMs }, { it.file.name.lowercase() }))
+                out to regFiles
             }
-            dirFiles = sorted
-            dirSubCounts = counts
+            ensureActive()
+            dirFiles = entries
+            dirFileCount = fCount
             dirLoading = false
         }
     }
@@ -532,7 +624,11 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                         if (pickedOrder.isNotEmpty()) {
                             Text("เลือกแล้ว ${pickedOrder.size} รายการ", fontSize = 12.sp, color = Palette.Accent)
                         } else if (a.mode == PickMode.MEDIA && !browseFolders) {
-                            Text("${filteredMedia.size} รายการ • กดค้างเพื่อดูตัวอย่าง", fontSize = 11.sp, color = Palette.Muted)
+                            Text(
+                                "${filteredMedia.size}${if (mediaMoreLoading) "+" else ""} รายการ • กดค้างเพื่อดูตัวอย่าง",
+                                fontSize = 11.sp,
+                                color = Palette.Muted,
+                            )
                         }
                     }
                 },
@@ -561,7 +657,7 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                                 } else {
                                     filteredMedia.forEach { m ->
                                         if (!pickedMap.containsKey(m.key)) {
-                                            val cand = PickerCandidate(m.key, m.name, m.size, m.mime, m.file, m.uri, m.isVideo, m.durationMs)
+                                            val cand = PickerCandidate(m.key, m.name, m.size, m.mime, null, m.uri, m.isVideo, m.durationMs, m.path)
                                             pickedMap[m.key] = cand
                                             pickedOrder.add(m.key)
                                         }
@@ -616,13 +712,6 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
         },
         bottomBar = {
             if (a.mode == PickMode.FOLDER) {
-                val fileCount by produceState(0, currentDir, refreshEpoch) {
-                    value = withContext(Dispatchers.IO) {
-                        runCatching {
-                            currentDir.listFiles()?.count { it.isFile && !model.isVaultOwnFile(it) } ?: 0
-                        }.getOrDefault(0)
-                    }
-                }
                 Surface(color = Palette.Panel, tonalElevation = 4.dp) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
@@ -630,7 +719,7 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(currentDir.name.ifBlank { activeRoot.name }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("ในชั้นนี้มี $fileCount ไฟล์ (รวมโฟลเดอร์ย่อยทั้งหมด)", fontSize = 12.sp, color = Palette.Muted)
+                            Text("ในชั้นนี้มี $dirFileCount ไฟล์ (รวมโฟลเดอร์ย่อยทั้งหมด)", fontSize = 12.sp, color = Palette.Muted)
                         }
                         Spacer(Modifier.width(12.dp))
                         Button(onClick = {
@@ -741,13 +830,14 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                     ) {
                         items(filteredMedia, key = { it.key }) { item ->
                             val selIdx = pickedOrder.indexOf(item.key)
-                            val cand = PickerCandidate(item.key, item.name, item.size, item.mime, item.file, item.uri, item.isVideo, item.durationMs)
+                            val uri = remember(item.key) { item.uri }
+                            val cand = PickerCandidate(item.key, item.name, item.size, item.mime, null, uri, item.isVideo, item.durationMs, item.path)
                             MediaGridTile(
                                 ctx = ctx,
                                 store = thumbStore,
                                 key = item.key,
-                                uri = item.uri,
-                                file = item.file,
+                                uri = uri,
+                                path = item.path,
                                 isVideo = item.isVideo,
                                 durationMs = item.durationMs,
                                 selectedNumber = if (selIdx >= 0) selIdx + 1 else null,
@@ -799,9 +889,9 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                                 }
                             }
                         }
-                        items(dirFiles, key = { it.absolutePath }) { f ->
-                            if (f.isDirectory) {
-                                val subCount = dirSubCounts[f.absolutePath] ?: 0
+                        items(dirFiles, key = { it.file.absolutePath }) { entry ->
+                            val f = entry.file
+                            if (entry.isDir) {
                                 Row(
                                     Modifier.fillMaxWidth().clickable { currentDir = f }
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -811,7 +901,7 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("$subCount รายการ", fontSize = 12.sp, color = Palette.Muted)
+                                        Text("โฟลเดอร์", fontSize = 12.sp, color = Palette.Muted)
                                     }
                                 }
                             } else {
@@ -824,11 +914,12 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                                 val cand = PickerCandidate(
                                     key = key,
                                     name = f.name,
-                                    size = f.length(),
+                                    size = entry.size,
                                     mime = mimeGuess,
                                     file = f,
                                     uri = null,
                                     isVideo = isVid,
+                                    path = f.absolutePath,
                                 )
                                 Row(
                                     Modifier.fillMaxWidth()
@@ -846,7 +937,7 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                                     ) {
                                         if (isImg || isVid) {
                                             val thumb by produceState(initialValue = thumbStore.cached(key), key) {
-                                                value = thumbStore.load(ctx, key, null, f, isVid)
+                                                value = thumbStore.load(ctx, key, null, f, f.absolutePath, isVid)
                                             }
                                             val t = thumb
                                             if (t != null) Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -859,7 +950,7 @@ fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
                                     Column(Modifier.weight(1f)) {
                                         Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            "${Mime.humanSize(f.length())}  •  ${fmtDate(f.lastModified())}",
+                                            "${Mime.humanSize(entry.size)}  •  ${fmtDate(entry.modifiedMs)}",
                                             fontSize = 12.sp,
                                             color = Palette.Muted,
                                         )
@@ -904,7 +995,7 @@ private fun MediaGridTile(
     store: PickerThumbStore,
     key: String,
     uri: Uri,
-    file: File?,
+    path: String?,
     isVideo: Boolean,
     durationMs: Long,
     selectedNumber: Int?,
@@ -912,7 +1003,7 @@ private fun MediaGridTile(
     onPreview: () -> Unit,
 ) {
     val thumb by produceState(initialValue = store.cached(key), key) {
-        value = store.load(ctx, key, uri, file, isVideo)
+        value = store.load(ctx, key, uri, null, path, isVideo)
     }
     val selected = selectedNumber != null
     Box(
@@ -1059,8 +1150,9 @@ private fun AlbumPickerDialog(
                 }
                 items(albums, key = { it.id }) { alb ->
                     val cov = alb.cover
+                    val covUri = remember(cov.key) { cov.uri }
                     val thumb by produceState(initialValue = store.cached(cov.key), cov.key) {
-                        value = store.load(ctx, cov.key, cov.uri, cov.file, cov.isVideo)
+                        value = store.load(ctx, cov.key, covUri, null, cov.path, cov.isVideo)
                     }
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
