@@ -122,6 +122,7 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
                 Gate.MAIN -> {
                     GalleryScreen(model)
                     model.viewer?.let { ViewerScreen(model, it) }
+                    (model.ask as? AskInAppPick)?.let { InAppPickerScreen(model, it) }
                 }
             }
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
@@ -147,7 +148,7 @@ fun App(model: VaultModel, requestAccess: () -> Unit) {
                 text = { Text(msg) },
             )
         }
-        model.ask?.let { AskDialog(model, it) }
+        model.ask?.takeIf { it !is AskInAppPick }?.let { AskDialog(model, it) }
     }
 }
 
@@ -298,6 +299,7 @@ private fun AskDialog(model: VaultModel, a: Ask<*>) {
         is AskMove -> MoveDialog(model, a)
         is AskClear -> ClearDialog(a)
         is AskCover -> CoverPickerDialog(model, a)
+        is AskInAppPick -> {}
         is AskShareMode -> AlertDialog(
             onDismissRequest = { a.result.complete(null) },
             title = { Text("แชร์แบบเข้ารหัส (.bsx)") },
