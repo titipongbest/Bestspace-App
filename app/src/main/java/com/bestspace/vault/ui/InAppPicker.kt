@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,8 +104,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.exifinterface.media.ExifInterface
 import com.bestspace.vault.core.Mime
 import kotlinx.coroutines.Dispatchers
@@ -1110,21 +1109,16 @@ private fun MediaPreviewDialog(
         bmp = decoded
         loading = false
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color(0xF0000000))) {
-            val curBmp = bmp
-            when {
-                loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                curBmp != null -> Image(
-                    curBmp.asImageBitmap(),
-                    candidate.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(bottom = 84.dp, top = 56.dp),
-                )
-                else -> Text("แสดงตัวอย่างไม่ได้", color = Palette.Muted, modifier = Modifier.align(Alignment.Center))
-            }
+    BackHandler(onBack = onDismiss)
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color(0xF5000000))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+    ) {
+        Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(12.dp),
+                Modifier.fillMaxWidth().background(Palette.Panel.copy(alpha = 0.92f))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "ปิด", tint = Color.White) }
@@ -1134,18 +1128,55 @@ private fun MediaPreviewDialog(
                         append(Mime.humanSize(candidate.size))
                         if (candidate.isVideo && candidate.durationMs > 0) append(" • ${Media.fmtDuration(candidate.durationMs / 1000.0)}")
                     }
-                    Text(meta, color = Palette.Muted, fontSize = 12.sp)
+                    Text(meta, color = Palette.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Palette.Panel.copy(alpha = 0.92f))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("ปิด") }
-                Button(onClick = { onToggle(); onDismiss() }) {
-                    Text(if (picked) "✓ เอาออกจากที่เลือก" else "เลือกไฟล์นี้")
+
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                val curBmp = bmp
+                when {
+                    loading -> CircularProgressIndicator()
+                    curBmp != null -> Image(
+                        curBmp.asImageBitmap(),
+                        candidate.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(12.dp),
+                    )
+                    else -> Text("แสดงตัวอย่างไม่ได้", color = Palette.Muted)
+                }
+                if (candidate.isVideo && !loading) {
+                    Row(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)
+                            .background(Color(0xAA000000), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (candidate.durationMs > 0) "วิดีโอ • ${Media.fmtDuration(candidate.durationMs / 1000.0)}" else "วิดีโอ",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+
+            Surface(color = Palette.Panel) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) { Text("ปิด", maxLines = 1) }
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = { onToggle(); onDismiss() }) {
+                        Text(
+                            if (picked) "✓ เอาออกจากที่เลือก" else "เลือกไฟล์นี้",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
