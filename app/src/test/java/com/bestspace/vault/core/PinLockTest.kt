@@ -7,13 +7,15 @@ import org.junit.Test
 
 class PinLockTest {
     @Test fun createAndVerify() {
-        val s = PinLock.create("123456".toCharArray())
+        val s = PinLock.create("1234".toCharArray())
         assertEquals(16, s.salt.size)
         assertEquals(32, s.hash.size)
-        assertTrue(PinLock.verify("123456".toCharArray(), s))
-        assertFalse(PinLock.verify("123457".toCharArray(), s))
+        assertTrue(PinLock.verify("1234".toCharArray(), s))
+        assertFalse(PinLock.verify("1235".toCharArray(), s))
         assertFalse(PinLock.verify("".toCharArray(), s))
-        assertFalse(PinLock.verify("123456789".toCharArray(), s))
+        assertFalse(PinLock.verify("123".toCharArray(), s))
+        assertFalse(PinLock.verify("12345".toCharArray(), s))
+        assertFalse(PinLock.verify("12345678".toCharArray(), s))
     }
 
     @Test fun saltDiffersEachTime() {
@@ -23,12 +25,19 @@ class PinLockTest {
         assertFalse(a.hash.contentEquals(b.hash))     // ไม่มีค่าเดียวกันข้ามเครื่อง/ข้ามการตั้งรหัส
     }
 
-    @Test fun onlyDigits4to8() {
+    @Test fun onlyDigits4() {
         assertTrue(PinLock.valid("1234".toCharArray()))
-        assertTrue(PinLock.valid("12345678".toCharArray()))
+        assertTrue(PinLock.valid("0000".toCharArray()))
+        assertFalse(PinLock.valid("".toCharArray()))
         assertFalse(PinLock.valid("123".toCharArray()))
-        assertFalse(PinLock.valid("123456789".toCharArray()))
+        assertFalse(PinLock.valid("12345".toCharArray()))
+        assertFalse(PinLock.valid("12345678".toCharArray()))
         assertFalse(PinLock.valid("12a4".toCharArray()))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectMoreThan4DigitsOnCreate() {
+        PinLock.create("12345".toCharArray())
     }
 
     @Test fun backoff() {

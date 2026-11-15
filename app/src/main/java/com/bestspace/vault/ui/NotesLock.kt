@@ -143,10 +143,10 @@ private fun NotesPinPad(buf: PinBuffer, onInput: () -> Unit, onDone: () -> Unit,
     val view = LocalView.current
     val tap = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        // จุดแสดงจำนวนหลักที่กดแล้ว (อย่างน้อย 4 จุด)
+        // จุดแสดงจำนวนหลักที่กดแล้ว (4 หลักตายตัว)
         Row(Modifier.height(32.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            repeat(maxOf(PinLock.MIN_LEN, buf.length)) { i ->
+            repeat(PinLock.MAX_LEN) { i ->
                 val on = i < buf.length
                 Box(Modifier.size(14.dp).clip(CircleShape)
                     .background(if (on) NoteColors.Accent else NoteColors.Bg)
@@ -340,7 +340,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
                 }
             }
             Text(if (hasPin) "✓ เปิดใช้รหัสล็อคอยู่ • แอปล็อคเองเมื่อออกจากแอปหรือปิดจอ"
-                else "ตั้งรหัสเป็นตัวเลข ${PinLock.MIN_LEN}–${PinLock.MAX_LEN} หลัก",
+                else "ตั้งรหัสเป็นตัวเลข ${PinLock.MIN_LEN} หลัก",
                 fontSize = 12.sp, color = NoteColors.Muted, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp))
             info?.let { Text(it, fontSize = 13.sp, color = NoteColors.Ink, modifier = Modifier.padding(start = 20.dp, top = 10.dp)) }
         }
@@ -368,7 +368,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
                 pin, {}, go, !checking && waitSec == 0L, onBack = back)
         }
 
-        Step.NEW -> PinPage("ตั้งรหัสใหม่", "ตัวเลข ${PinLock.MIN_LEN}–${PinLock.MAX_LEN} หลัก", msg, pin, { msg = null }, {
+        Step.NEW -> PinPage("ตั้งรหัสใหม่", "ตัวเลข ${PinLock.MIN_LEN} หลัก", msg, pin, { msg = null }, {
             if (pin.length >= PinLock.MIN_LEN) {
                 val c = pin.takeChars()
                 try { first.clear(); c.forEach { first.append(it) } } finally { Crypto.wipe(c) }

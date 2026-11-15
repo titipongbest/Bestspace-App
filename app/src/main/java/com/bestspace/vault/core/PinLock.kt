@@ -1,7 +1,7 @@
 package com.bestspace.vault.core
 
 /**
- * รหัสล็อคหน้าโน้ต (ตัวเลข 4–8 หลัก) – ไม่เก็บรหัสจริง เก็บแค่ salt + ค่า scrypt
+ * รหัสล็อคหน้าโน้ต (ตัวเลข 4 หลัก) – ไม่เก็บรหัสจริง เก็บแค่ salt + ค่า scrypt
  * • scrypt N=2^14, r=8 (16 MB) – ช้าพอให้เดาแบบออฟไลน์ไม่ได้ทันที แต่ปลดล็อคบนมือถือไม่ถึงวินาที
  * • เทียบผลแบบเวลาคงที่ (MessageDigest.isEqual)
  * • ผิดเกิน FREE_TRIES ครั้ง ต้องรอนานขึ้นเรื่อยๆ (30 วิ → 1 → 2 → ... สูงสุด 15 นาที)
@@ -9,7 +9,7 @@ package com.bestspace.vault.core
  */
 object PinLock {
     const val MIN_LEN = 4
-    const val MAX_LEN = 8
+    const val MAX_LEN = 4
     const val FREE_TRIES = 5
     private const val N = 1 shl 14
     private const val R = 8
@@ -25,13 +25,13 @@ object PinLock {
     }
 
     fun create(pin: CharArray): Stored {
-        require(valid(pin)) { "รหัสต้องเป็นตัวเลข $MIN_LEN–$MAX_LEN หลัก" }
+        require(valid(pin)) { "รหัสต้องเป็นตัวเลข $MIN_LEN หลัก" }
         val salt = Crypto.random(16)
         return Stored(salt, derive(pin, salt))
     }
 
     fun verify(pin: CharArray, s: Stored): Boolean {
-        if (pin.isEmpty() || pin.size > MAX_LEN) return false
+        if (!valid(pin)) return false
         val h = derive(pin, s.salt)
         try { return java.security.MessageDigest.isEqual(h, s.hash) } finally { Crypto.wipe(h) }
     }
