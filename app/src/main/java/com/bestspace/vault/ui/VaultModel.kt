@@ -467,6 +467,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     /** เรียกระหว่างอ่าน/เขียนไฟล์ใหญ่: กดยกเลิกแล้ว = หยุดกลางไฟล์ได้เลย (ไฟล์นั้นถูกเก็บกวาดตามปกติ) */
     fun checkCancel() { if (cancelRequested) throw JobCancelled() }
 
+    fun onScreenOff() {
+        suppressLock = false
+        requestLock(null)
+    }
+
     /** ขอให้ล็อค – ถ้ามีงานค้าง (เช่นกำลังเข้ารหัส) ปิดทับจอทันที แล้วล็อคเมื่องานเสร็จ */
     fun requestLock(reason: String?) {
         notesOpen = false
@@ -1343,14 +1348,21 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // ================================================================== เพิ่มไฟล์ / นำเข้า
+    private suspend fun pickSourcesInAppOrSystem(mode: PickMode, fallbackMimes: Array<String>): List<Source> =
+        when (val res = show(AskInAppPick(mode))) {
+            is InAppPickResult.Sources -> res.items
+            is InAppPickResult.UseSystemPicker -> pickDocs(fallbackMimes, true).map { uriSource(it, emptyList()) }
+            null -> emptyList()
+        }
+
     fun addMedia() = flow {
-        val uris = pickDocs(arrayOf("image/*", "video/*"), true)
-        if (uris.isNotEmpty()) importSources(uris.map { uriSource(it, emptyList()) }, null)
+        val sources = pickSourcesInAppOrSystem(PickMode.MEDIA, arrayOf("image/*", "video/*"))
+        if (sources.isNotEmpty()) importSources(sources, null)
     }
 
     fun addFiles() = flow {
-        val uris = pickDocs(arrayOf("*/*"), true)
-        if (uris.isNotEmpty()) importSources(uris.map { uriSource(it, emptyList()) }, null)
+        val sources = pickSourcesInAppOrSystem(PickMode.FILES, arrayOf("*/*"))
+        if (sources.isNotEmpty()) importSources(sources, null)
     }
 
     private fun uriSource(u: Uri, path: List<String>): Source {
@@ -1361,8 +1373,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     /** นำเข้าโฟลเดอร์: สร้างโฟลเดอร์ในตู้ชื่อเดียวกัน พร้อมโครงสร้างโฟลเดอร์ย่อย */
     fun addFolder() = flow {
-        val uri = pickTree() ?: return@flow
-        val base = Storage.treeToFile(uri)?.takeIf { it.isDirectory && it.canRead() }
+        val (base, uri) = when (val res = show(AskInAppPick(PickMode.FOLDER))) {
+            is InAppPickResult.Sources -> res.folderBase to null
+            is InAppPickResult.UseSystemPicker -> {
+                val u = pickTree() ?: return@flow
+                Storage.treeToFile(u)?.takeIf { it.isDirectory && it.canRead() } to u
+            }
+            null -> return@flow
+        }
         val sources = task("กำลังอ่านรายชื่อไฟล์…") {
             val out = ArrayList<Source>()
             if (base != null) {
@@ -1370,7 +1388,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     val rel = f.parentFile!!.relativeTo(base).path.split('/').filter { it.isNotEmpty() }
                     out.add(Source(f.name, f.length(), null, f, null, listOf(base.name) + rel))
                 }
-            } else {
+            } else if (uri != null) {
                 val root = DocumentFile.fromTreeUri(app, uri) ?: throw VaultException("เปิดโฟลเดอร์ไม่ได้")
                 fun walk(d: DocumentFile, path: List<String>) {
                     for (c in d.listFiles()) {
@@ -1387,6 +1405,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** ไฟล์ของตู้เอง (ในโฟลเดอร์ตู้) หรือไฟล์กุญแจ – ห้ามนำเข้า/ลบ (ลบแล้วตู้เปิดไม่ได้อีก) */
+    fun isVaultOwnFile(f: File?): Boolean = isVaultOwn(f)
+
     private fun isVaultOwn(f: File?): Boolean {
         if (f == null) return false
         val p = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
@@ -1878,8 +1898,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun importBsx() = flow {
         val gen = lockGen
-        val uris = pickDocs(arrayOf("*/*"), true)
-        if (uris.isEmpty()) return@flow
+        val sources = pickSourcesInAppOrSystem(PickMode.BSX, arrayOf("*/*"))
+        if (sources.isEmpty()) return@flow
         val pwStr = show(AskInput("รหัสแชร์", "ใส่รหัสแชร์ของไฟล์ .bsx", password = true)) ?: return@flow
         val target = if (query.isNotBlank()) null else folder
         val errors = ArrayList<String>()
@@ -1889,15 +1909,15 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         try {
             dropThumbsForScrypt()
             task("กำลังนำเข้า…", true, keepAlive = true) { rep ->
-                val sizes = uris.map { maxOf(0L, Storage.size(app, it)) }
-                val job = rep.start("กำลังนำเข้า .bsx", uris.size, sizes.sum())
-                for ((i, u) in uris.withIndex()) {
+                val sizes = sources.map { maxOf(0L, it.size) }
+                val job = rep.start("กำลังนำเข้า .bsx", sources.size, sizes.sum())
+                for ((i, s) in sources.withIndex()) {
                     if (cancelRequested) { cancelled = true; break }
-                    rep.label("นำเข้า ${i + 1}/${uris.size}")
-                    val name = Storage.displayName(app, u)
+                    rep.label("นำเข้า ${i + 1}/${sources.size}")
+                    val name = s.name
                     job.file(i + 1, name, sizes[i], "คัดลอก + ตรวจความสมบูรณ์")
                     try {
-                        (app.contentResolver.openInputStream(u) ?: throw VaultException("เปิด $name ไม่ได้")).use {
+                        s.open(app).use {
                             vault.importShare(CountingInput(it) { n -> checkCancel(); job.advance(n) }.buffered(1 shl 16), name, pw, target)
                         }
                         okCount++
@@ -1911,7 +1931,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         } finally { Crypto.wipe(pw) }
         if (gen != lockGen || !vault.isUnlocked) return@flow
         refresh()
-        if (errors.isNotEmpty() || cancelled) show(AskInfo("นำเข้า .bsx", "นำเข้าสำเร็จ $okCount จาก ${uris.size} ไฟล์" +
+        if (errors.isNotEmpty() || cancelled) show(AskInfo("นำเข้า .bsx", "นำเข้าสำเร็จ $okCount จาก ${sources.size} ไฟล์" +
             (if (cancelled) " (ยกเลิกแล้ว)" else "") + (if (errors.isNotEmpty()) "\n\n" + errors.take(15).joinToString("\n") else "")))
         else notice = "นำเข้าแล้ว $okCount ไฟล์"
     }

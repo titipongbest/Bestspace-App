@@ -1,9 +1,11 @@
 package com.bestspace.vault.ui
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -13,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,6 +34,11 @@ class MainActivity : FragmentActivity(), Bridge {
         model.recheckAccess()
     }
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { model.clipOurs = true }
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) model.onScreenOff()
+        }
+    }
 
     private fun checkIdleLock() {
         if (model.player?.isPlaying == true || model.busy != null) { model.touch(); return }
@@ -50,6 +58,7 @@ class MainActivity : FragmentActivity(), Bridge {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(this, screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         model.bridge = this
         Bio.purgeVaultLeftovers(this)       // ตู้จริงห้ามใช้ลายนิ้วมือ – ลบของที่ v1.0.71 อาจเก็บไว้
         // เพิ่งเปิดใหม่หลังล็อค: แสดงเหตุผลที่ล็อค (เช่น ไม่มีการใช้งาน) ที่หน้าใส่รหัส
@@ -116,6 +125,7 @@ class MainActivity : FragmentActivity(), Bridge {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
         if (model.bridge === this) model.bridge = null
         super.onDestroy()
     }

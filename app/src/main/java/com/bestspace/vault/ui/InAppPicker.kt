@@ -1,0 +1,1164 @@
+package com.bestspace.vault.ui
+
+import android.content.ContentUris
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.util.LruCache
+import android.util.Size
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.exifinterface.media.ExifInterface
+import com.bestspace.vault.core.Mime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Collections
+import java.util.Date
+import java.util.Locale
+
+enum class PickMode { MEDIA, FILES, FOLDER, BSX }
+
+sealed class InAppPickResult {
+    data class Sources(val items: List<Source>, val folderBase: File? = null) : InAppPickResult()
+    data object UseSystemPicker : InAppPickResult()
+}
+
+/** ตัวเลือกไฟล์/รูป/วิดีโอ/โฟลเดอร์ภายในแอป (ไม่ออกจาก MainActivity → ย่อแอป/ปิดจอเมื่อไรล็อคทันที) */
+class AskInAppPick(val mode: PickMode) : Ask<InAppPickResult?>()
+
+private data class PickerMediaItem(
+    val key: String,
+    val uri: Uri,
+    val file: File?,
+    val name: String,
+    val mime: String,
+    val size: Long,
+    val modifiedSec: Long,
+    val durationMs: Long,
+    val isVideo: Boolean,
+    val bucketId: String,
+    val bucketName: String,
+)
+
+private data class PickerAlbum(
+    val id: String,
+    val name: String,
+    val count: Int,
+    val cover: PickerMediaItem,
+)
+
+private data class PickerCandidate(
+    val key: String,
+    val name: String,
+    val size: Long,
+    val mime: String?,
+    val file: File?,
+    val uri: Uri?,
+    val isVideo: Boolean,
+    val durationMs: Long = 0L,
+) {
+    fun toSource(): Source = Source(name, size, mime, file, uri, emptyList())
+}
+
+private class PickerThumbStore {
+    private val gate = Semaphore(4)
+    private val bitmaps = Collections.synchronizedList(ArrayList<Bitmap>())
+    private val cache = object : LruCache<String, ImageBitmap>(120) {}
+
+    fun cached(key: String): ImageBitmap? = cache.get(key)
+
+    suspend fun load(ctx: Context, key: String, uri: Uri?, file: File?, isVideo: Boolean): ImageBitmap? {
+        cache.get(key)?.let { return it }
+        return gate.withPermit {
+            cache.get(key)?.let { return@withPermit it }
+            val bmp = withContext(Dispatchers.IO) { decodePickerThumb(ctx, uri, file, isVideo) } ?: return@withPermit null
+            bitmaps.add(bmp)
+            val img = bmp.asImageBitmap()
+            cache.put(key, img)
+            img
+        }
+    }
+
+    fun clear() {
+        cache.evictAll()
+        val copy = synchronized(bitmaps) { ArrayList(bitmaps).also { bitmaps.clear() } }
+        copy.forEach { Media.wipeBitmap(it) }
+    }
+}
+
+private fun decodePickerThumb(ctx: Context, uri: Uri?, file: File?, isVideo: Boolean): Bitmap? {
+    if (uri != null && Build.VERSION.SDK_INT >= 29) {
+        try {
+            return ctx.contentResolver.loadThumbnail(uri, Size(280, 280), null)
+        } catch (_: Exception) {}
+    }
+    val f = file?.takeIf { it.isFile && it.canRead() } ?: return null
+    return if (isVideo) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(f.absolutePath)
+            val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val atUs = if (durMs > 3000) 1_000_000L else 0L
+            val fr = mmr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime(0) ?: return null
+            Media.fitLong(fr, 280)
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+        }
+    } else {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 280) sample *= 2
+            val bmp = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inMutable = true
+            }) ?: return null
+            val orient = try {
+                ExifInterface(f.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
+            val rotated = rotateBitmap(bmp, orient)
+            Media.fitLong(rotated, 280)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+private fun decodePickerPreview(ctx: Context, c: PickerCandidate): Bitmap? {
+    val f = c.file?.takeIf { it.isFile && it.canRead() }
+    if (c.isVideo) {
+        if (f != null) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(f.absolutePath)
+                val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val atUs = if (durMs > 3000) 1_000_000L else 0L
+                val fr = mmr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: mmr.getFrameAtTime(0)
+                if (fr != null) return Media.fitLong(fr, 1280)
+            } catch (_: Exception) {
+            } finally {
+                try { mmr.release() } catch (_: Exception) {}
+            }
+        }
+        if (c.uri != null && Build.VERSION.SDK_INT >= 29) {
+            return try { ctx.contentResolver.loadThumbnail(c.uri, Size(960, 960), null) } catch (_: Exception) { null }
+        }
+        return null
+    }
+    return try {
+        if (f != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1440) sample *= 2
+            val bmp = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inMutable = true
+            }) ?: return null
+            val orient = try {
+                ExifInterface(f.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
+            Media.fitLong(rotateBitmap(bmp, orient), 1440)
+        } else if (c.uri != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(c.uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1440) sample *= 2
+            ctx.contentResolver.openInputStream(c.uri)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true })
+            }?.let { Media.fitLong(it, 1440) }
+        } else null
+    } catch (_: Exception) { null }
+}
+
+private fun rotateBitmap(b: Bitmap, orient: Int): Bitmap {
+    val m = Matrix()
+    when (orient) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+        else -> return b
+    }
+    val out = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+    if (out !== b) Media.wipeBitmap(b)
+    return out
+}
+
+private fun queryDeviceMedia(ctx: Context, model: VaultModel): Pair<List<PickerMediaItem>, List<PickerAlbum>> {
+    val items = ArrayList<PickerMediaItem>()
+    val filesUri = MediaStore.Files.getContentUri("external")
+    @Suppress("DEPRECATION")
+    val dataCol = MediaStore.MediaColumns.DATA
+    val proj = arrayOf(
+        MediaStore.Files.FileColumns._ID,
+        MediaStore.Files.FileColumns.MEDIA_TYPE,
+        MediaStore.Files.FileColumns.DISPLAY_NAME,
+        MediaStore.Files.FileColumns.MIME_TYPE,
+        MediaStore.Files.FileColumns.SIZE,
+        MediaStore.Files.FileColumns.DATE_MODIFIED,
+        dataCol,
+        MediaStore.Images.Media.BUCKET_ID,
+        MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+        MediaStore.Video.Media.DURATION,
+    )
+    val sel = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
+    val args = arrayOf(
+        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
+    )
+    val sort = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC, ${MediaStore.Files.FileColumns._ID} DESC"
+    try {
+        ctx.contentResolver.query(filesUri, proj, sel, args, sort)?.use { c ->
+            val iId = c.getColumnIndex(MediaStore.Files.FileColumns._ID)
+            val iType = c.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+            val iName = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val iMime = c.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
+            val iSize = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+            val iMod = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
+            val iData = c.getColumnIndex(dataCol)
+            val iBid = c.getColumnIndex(MediaStore.Images.Media.BUCKET_ID)
+            val iBname = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+            val iDur = c.getColumnIndex(MediaStore.Video.Media.DURATION)
+            while (c.moveToNext()) {
+                val id = if (iId >= 0) c.getLong(iId) else continue
+                val mtype = if (iType >= 0) c.getInt(iType) else continue
+                val isVid = mtype == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                val path = if (iData >= 0) c.getString(iData) else null
+                val f = path?.let { File(it) }?.takeIf { it.isFile && it.canRead() }
+                if (f != null && model.isVaultOwnFile(f)) continue
+                val size = f?.length() ?: (if (iSize >= 0) c.getLong(iSize) else 0L)
+                if (size <= 0L && f == null) continue
+                val uri = ContentUris.withAppendedId(
+                    if (isVid) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    id,
+                )
+                val name = f?.name ?: (if (iName >= 0) c.getString(iName) else null) ?: "media_$id"
+                val mime = (if (iMime >= 0) c.getString(iMime) else null)
+                    ?: (if (isVid) "video/*" else "image/*")
+                val mod = if (iMod >= 0) c.getLong(iMod) else 0L
+                val dur = if (isVid && iDur >= 0) c.getLong(iDur) else 0L
+                val bid = (if (iBid >= 0) c.getString(iBid) else null) ?: "other"
+                val bname = (if (iBname >= 0) c.getString(iBname) else null)?.takeIf { it.isNotBlank() }
+                    ?: f?.parentFile?.name ?: "อื่นๆ"
+                val key = f?.let { "f:${it.absolutePath}" } ?: "u:$uri"
+                items.add(PickerMediaItem(key, uri, f, name, mime, size, mod, dur, isVid, bid, bname))
+            }
+        }
+    } catch (_: Exception) {}
+
+    val byAlbum = LinkedHashMap<String, ArrayList<PickerMediaItem>>()
+    for (it in items) byAlbum.getOrPut(it.bucketId) { ArrayList() }.add(it)
+    val albums = byAlbum.entries.map { (id, list) ->
+        PickerAlbum(id, list.first().bucketName, list.size, list.first())
+    }.sortedByDescending { it.count }
+    return items to albums
+}
+
+private fun storageRoots(ctx: Context): List<Pair<String, File>> {
+    val out = ArrayList<Pair<String, File>>()
+    val seen = HashSet<String>()
+    fun add(label: String, f: File?) {
+        if (f == null || !f.isDirectory || !f.canRead()) return
+        val k = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
+        if (seen.add(k)) out.add(label to f)
+    }
+    add("ที่เก็บข้อมูลเครื่อง", Storage.mainRoot())
+    try {
+        ctx.getExternalFilesDirs(null).forEachIndexed { idx, d ->
+            val p = d?.absolutePath ?: return@forEachIndexed
+            val marker = p.indexOf("/Android/")
+            if (marker > 0) {
+                val root = File(p.substring(0, marker))
+                add(if (idx == 0) "ที่เก็บข้อมูลเครื่อง" else "การ์ดความจำ (${root.name})", root)
+            }
+        }
+    } catch (_: Exception) {}
+    return out
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun InAppPickerScreen(model: VaultModel, a: AskInAppPick) {
+    val ctx = LocalContext.current
+    val thumbStore = remember { PickerThumbStore() }
+    DisposableEffect(Unit) { onDispose { thumbStore.clear() } }
+
+    val roots = remember { storageRoots(ctx) }
+    val primaryRoot = remember(roots) { roots.firstOrNull()?.second ?: Storage.mainRoot() }
+    var activeRoot by remember { mutableStateOf(primaryRoot) }
+    var currentDir by remember {
+        mutableStateOf(
+            when (a.mode) {
+                PickMode.FILES, PickMode.BSX -> File(primaryRoot, "Download").takeIf { it.isDirectory && it.canRead() } ?: primaryRoot
+                else -> primaryRoot
+            }
+        )
+    }
+
+    // ในโหมด MEDIA สลับระหว่างหน้าตารางสื่อ (อัลบั้ม) กับหน้าเดินโฟลเดอร์ได้ในคลิกเดียว
+    var browseFolders by remember { mutableStateOf(a.mode != PickMode.MEDIA) }
+    var mediaFilter by remember { mutableStateOf("all") }   // "all" | "image" | "video"
+    var selectedAlbumId by remember { mutableStateOf<String?>(null) }
+    var showAlbumSheet by remember { mutableStateOf(false) }
+    var gridCols by remember { mutableIntStateOf(3) }
+    var bsxOnly by remember { mutableStateOf(a.mode == PickMode.BSX) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var refreshEpoch by remember { mutableIntStateOf(0) }
+    var previewCandidate by remember { mutableStateOf<PickerCandidate?>(null) }
+
+    // รายการที่เลือก (รักษาลำดับการแตะ)
+    val pickedOrder = remember { mutableStateListOf<String>() }
+    val pickedMap = remember { mutableStateMapOf<String, PickerCandidate>() }
+
+    fun isPicked(key: String) = pickedMap.containsKey(key)
+    fun togglePick(c: PickerCandidate) {
+        if (pickedMap.containsKey(c.key)) {
+            pickedMap.remove(c.key)
+            pickedOrder.remove(c.key)
+        } else {
+            pickedMap[c.key] = c
+            pickedOrder.add(c.key)
+        }
+    }
+    fun clearPicks() {
+        pickedMap.clear()
+        pickedOrder.clear()
+    }
+
+    // โหลดรายการสื่อจาก MediaStore เมื่อเป็น PickMode.MEDIA
+    var mediaLoading by remember { mutableStateOf(a.mode == PickMode.MEDIA) }
+    var allMedia by remember { mutableStateOf<List<PickerMediaItem>>(emptyList()) }
+    var albums by remember { mutableStateOf<List<PickerAlbum>>(emptyList()) }
+    LaunchedEffect(a.mode, refreshEpoch) {
+        if (a.mode == PickMode.MEDIA) {
+            mediaLoading = true
+            val (items, albs) = withContext(Dispatchers.IO) { queryDeviceMedia(ctx, model) }
+            allMedia = items
+            albums = albs
+            mediaLoading = false
+        }
+    }
+
+    // โหลดรายการไฟล์ใน currentDir เมื่อ browseFolders == true
+    var dirFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var dirSubCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var dirLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(browseFolders, currentDir, refreshEpoch, bsxOnly) {
+        if (browseFolders) {
+            dirLoading = true
+            val (sorted, counts) = withContext(Dispatchers.IO) {
+                val raw = currentDir.listFiles()?.toList() ?: emptyList()
+                val filtered = raw.filter { f ->
+                    if (!f.canRead() || model.isVaultOwnFile(f)) return@filter false
+                    if (f.isDirectory) return@filter true
+                    when (a.mode) {
+                        PickMode.FOLDER -> false
+                        PickMode.BSX -> !bsxOnly || f.name.endsWith(".bsx", ignoreCase = true)
+                        else -> true
+                    }
+                }.sortedWith(compareBy<File>({ !it.isDirectory }, { -it.lastModified() }, { it.name.lowercase() }))
+                val cmap = HashMap<String, Int>()
+                for (f in filtered) {
+                    if (f.isDirectory) cmap[f.absolutePath] = runCatching { f.list()?.size ?: 0 }.getOrDefault(0)
+                }
+                filtered to cmap
+            }
+            dirFiles = sorted
+            dirSubCounts = counts
+            dirLoading = false
+        }
+    }
+
+    val filteredMedia = remember(allMedia, mediaFilter, selectedAlbumId) {
+        allMedia.filter { item ->
+            (selectedAlbumId == null || item.bucketId == selectedAlbumId) &&
+                when (mediaFilter) {
+                    "image" -> !item.isVideo
+                    "video" -> item.isVideo
+                    else -> true
+                }
+        }
+    }
+
+    val canGoUp = remember(browseFolders, currentDir, activeRoot) {
+        if (!browseFolders) false
+        else try { currentDir.canonicalPath != activeRoot.canonicalPath && currentDir.parentFile != null }
+        catch (_: Exception) { currentDir.absolutePath != activeRoot.absolutePath && currentDir.parentFile != null }
+    }
+
+    fun handleBack() {
+        when {
+            previewCandidate != null -> previewCandidate = null
+            showAlbumSheet -> showAlbumSheet = false
+            canGoUp -> currentDir = currentDir.parentFile ?: activeRoot
+            a.mode == PickMode.MEDIA && browseFolders -> browseFolders = false
+            else -> a.result.complete(null)
+        }
+    }
+
+    BackHandler(onBack = ::handleBack)
+
+    val selectedAlbumName = remember(albums, selectedAlbumId) {
+        albums.firstOrNull { it.id == selectedAlbumId }?.name
+    }
+
+    Scaffold(
+        containerColor = Palette.Bg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                title = {
+                    val title = when (a.mode) {
+                        PickMode.MEDIA -> selectedAlbumName ?: "เลือกรูป / วิดีโอ"
+                        PickMode.FILES -> "เลือกไฟล์นำเข้า"
+                        PickMode.BSX -> "เลือกไฟล์ .bsx"
+                        PickMode.FOLDER -> "เลือกโฟลเดอร์นำเข้า"
+                    }
+                    Column {
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 18.sp)
+                        if (pickedOrder.isNotEmpty()) {
+                            Text("เลือกแล้ว ${pickedOrder.size} รายการ", fontSize = 12.sp, color = Palette.Accent)
+                        } else if (a.mode == PickMode.MEDIA && !browseFolders) {
+                            Text("${filteredMedia.size} รายการ • กดค้างเพื่อดูตัวอย่าง", fontSize = 11.sp, color = Palette.Muted)
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = ::handleBack) {
+                        Icon(
+                            if (canGoUp || (a.mode == PickMode.MEDIA && browseFolders)) Icons.AutoMirrored.Filled.ArrowBack
+                            else Icons.Filled.Close,
+                            contentDescription = "กลับ",
+                        )
+                    }
+                },
+                actions = {
+                    if (a.mode == PickMode.MEDIA && !browseFolders) {
+                        IconButton(onClick = { gridCols = if (gridCols == 3) 4 else 3 }) {
+                            Icon(Icons.Filled.GridView, "สลับขนาดตาราง")
+                        }
+                        if (filteredMedia.isNotEmpty()) {
+                            val allInViewSelected = filteredMedia.all { isPicked(it.key) }
+                            IconButton(onClick = {
+                                if (allInViewSelected) {
+                                    filteredMedia.forEach {
+                                        pickedMap.remove(it.key)
+                                        pickedOrder.remove(it.key)
+                                    }
+                                } else {
+                                    filteredMedia.forEach { m ->
+                                        if (!pickedMap.containsKey(m.key)) {
+                                            val cand = PickerCandidate(m.key, m.name, m.size, m.mime, m.file, m.uri, m.isVideo, m.durationMs)
+                                            pickedMap[m.key] = cand
+                                            pickedOrder.add(m.key)
+                                        }
+                                    }
+                                }
+                            }) {
+                                Icon(
+                                    Icons.Filled.SelectAll,
+                                    "เลือกทั้งหมด",
+                                    tint = if (allInViewSelected) Palette.Accent else Palette.Fg,
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(onClick = { refreshEpoch++ }) {
+                            Icon(Icons.Filled.Refresh, "รีเฟรช")
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, "เพิ่มเติม")
+                        }
+                        DropdownMenu(menuOpen, { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("📁 เลือกจากระบบ / Cloud (Drive)…") },
+                                onClick = {
+                                    menuOpen = false
+                                    a.result.complete(InAppPickResult.UseSystemPicker)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("🔄 รีเฟรชรายการ") },
+                                onClick = {
+                                    menuOpen = false
+                                    refreshEpoch++
+                                },
+                            )
+                            if (pickedOrder.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("✕ ล้างที่เลือกทั้งหมด (${pickedOrder.size})") },
+                                    onClick = {
+                                        menuOpen = false
+                                        clearPicks()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.Bg),
+            )
+        },
+        bottomBar = {
+            if (a.mode == PickMode.FOLDER) {
+                val fileCount by produceState(0, currentDir, refreshEpoch) {
+                    value = withContext(Dispatchers.IO) {
+                        runCatching {
+                            currentDir.listFiles()?.count { it.isFile && !model.isVaultOwnFile(it) } ?: 0
+                        }.getOrDefault(0)
+                    }
+                }
+                Surface(color = Palette.Panel, tonalElevation = 4.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(currentDir.name.ifBlank { activeRoot.name }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("ในชั้นนี้มี $fileCount ไฟล์ (รวมโฟลเดอร์ย่อยทั้งหมด)", fontSize = 12.sp, color = Palette.Muted)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Button(onClick = {
+                            a.result.complete(InAppPickResult.Sources(emptyList(), folderBase = currentDir))
+                        }) {
+                            Text("เลือกโฟลเดอร์นี้")
+                        }
+                    }
+                }
+            } else if (pickedOrder.isNotEmpty()) {
+                val totalSize = pickedOrder.sumOf { maxOf(0L, pickedMap[it]?.size ?: 0L) }
+                Surface(color = Palette.Panel, tonalElevation = 6.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("เลือก ${pickedOrder.size} รายการ", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(Mime.humanSize(totalSize), fontSize = 12.sp, color = Palette.Muted)
+                        }
+                        TextButton(onClick = ::clearPicks) { Text("ล้าง") }
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = {
+                            val list = pickedOrder.mapNotNull { pickedMap[it]?.toSource() }
+                            a.result.complete(InAppPickResult.Sources(list))
+                        }) {
+                            Text("นำเข้า (${pickedOrder.size})")
+                        }
+                    }
+                }
+            }
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            if (a.mode == PickMode.MEDIA) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = !browseFolders && mediaFilter == "all" && selectedAlbumId == null,
+                        onClick = { browseFolders = false; mediaFilter = "all"; selectedAlbumId = null },
+                        label = { Text("ทั้งหมด") },
+                    )
+                    FilterChip(
+                        selected = !browseFolders && mediaFilter == "image",
+                        onClick = { browseFolders = false; mediaFilter = "image" },
+                        label = { Text("รูปภาพ") },
+                    )
+                    FilterChip(
+                        selected = !browseFolders && mediaFilter == "video",
+                        onClick = { browseFolders = false; mediaFilter = "video" },
+                        label = { Text("วิดีโอ") },
+                    )
+                    FilterChip(
+                        selected = !browseFolders && selectedAlbumId != null,
+                        onClick = { browseFolders = false; showAlbumSheet = true },
+                        label = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(selectedAlbumName ?: "อัลบั้ม")
+                                Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp))
+                            }
+                        },
+                    )
+                    FilterChip(
+                        selected = browseFolders,
+                        onClick = { browseFolders = true },
+                        label = { Text("📂 โฟลเดอร์") },
+                    )
+                }
+            } else if (a.mode == PickMode.BSX) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(selected = bsxOnly, onClick = { bsxOnly = true }, label = { Text("เฉพาะ .bsx") })
+                    FilterChip(selected = !bsxOnly, onClick = { bsxOnly = false }, label = { Text("ทุกไฟล์") })
+                }
+            }
+
+            if (!browseFolders && a.mode == PickMode.MEDIA) {
+                if (mediaLoading) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(10.dp))
+                            Text("กำลังโหลดคลังรูปและวิดีโอ…", color = Palette.Muted, fontSize = 13.sp)
+                        }
+                    }
+                } else if (filteredMedia.isEmpty()) {
+                    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Filled.Image, null, tint = Palette.Muted, modifier = Modifier.size(48.dp))
+                            Spacer(Modifier.height(10.dp))
+                            Text("ไม่พบรูปภาพหรือวิดีโอในหมวดนี้", color = Palette.Muted)
+                            Spacer(Modifier.height(10.dp))
+                            TextButton(onClick = { browseFolders = true }) { Text("ค้นหาในโฟลเดอร์เครื่อง →") }
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(gridCols),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        items(filteredMedia, key = { it.key }) { item ->
+                            val selIdx = pickedOrder.indexOf(item.key)
+                            val cand = PickerCandidate(item.key, item.name, item.size, item.mime, item.file, item.uri, item.isVideo, item.durationMs)
+                            MediaGridTile(
+                                ctx = ctx,
+                                store = thumbStore,
+                                key = item.key,
+                                uri = item.uri,
+                                file = item.file,
+                                isVideo = item.isVideo,
+                                durationMs = item.durationMs,
+                                selectedNumber = if (selIdx >= 0) selIdx + 1 else null,
+                                onToggle = { togglePick(cand) },
+                                onPreview = { previewCandidate = cand },
+                            )
+                        }
+                    }
+                }
+            } else {
+                // ตัวเลือกโฟลเดอร์ / ไฟล์ในเครื่อง
+                FolderShortcutBar(
+                    roots = roots,
+                    activeRoot = activeRoot,
+                    currentDir = currentDir,
+                    onPickRoot = { r -> activeRoot = r; currentDir = r },
+                    onPickDir = { d -> currentDir = d },
+                )
+                HorizontalDivider(color = Palette.Panel2)
+                if (dirLoading) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        if (canGoUp) {
+                            item(key = "__up__") {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { currentDir = currentDir.parentFile ?: activeRoot }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Filled.FolderOpen, null, tint = Palette.Accent, modifier = Modifier.size(26.dp))
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("..  (กลับโฟลเดอร์ก่อนหน้า)", color = Palette.Accent, fontSize = 14.sp)
+                                }
+                                HorizontalDivider(color = Palette.Panel)
+                            }
+                        }
+                        if (dirFiles.isEmpty()) {
+                            item(key = "__empty__") {
+                                Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        if (a.mode == PickMode.FOLDER) "ไม่มีโฟลเดอร์ย่อยในชั้นนี้ (กด “เลือกโฟลเดอร์นี้” ด้านล่างได้เลย)"
+                                        else "โฟลเดอร์นี้ว่างเปล่า",
+                                        color = Palette.Muted,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                            }
+                        }
+                        items(dirFiles, key = { it.absolutePath }) { f ->
+                            if (f.isDirectory) {
+                                val subCount = dirSubCounts[f.absolutePath] ?: 0
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { currentDir = f }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Filled.Folder, null, tint = Palette.Folder, modifier = Modifier.size(30.dp))
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("$subCount รายการ", fontSize = 12.sp, color = Palette.Muted)
+                                    }
+                                }
+                            } else {
+                                val mimeGuess = Mime.guess(f.name, null)
+                                val kind = Mime.kind(f.name, mimeGuess)
+                                val isImg = kind == "image"
+                                val isVid = kind == "video"
+                                val key = "f:${f.absolutePath}"
+                                val picked = isPicked(key)
+                                val cand = PickerCandidate(
+                                    key = key,
+                                    name = f.name,
+                                    size = f.length(),
+                                    mime = mimeGuess,
+                                    file = f,
+                                    uri = null,
+                                    isVideo = isVid,
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .background(if (picked) Palette.Accent.copy(alpha = 0.14f) else Color.Transparent)
+                                        .combinedClickable(
+                                            onClick = { togglePick(cand) },
+                                            onLongClick = { if (isImg || isVid) previewCandidate = cand },
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Palette.Panel2),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (isImg || isVid) {
+                                            val thumb by produceState(initialValue = thumbStore.cached(key), key) {
+                                                value = thumbStore.load(ctx, key, null, f, isVid)
+                                            }
+                                            val t = thumb
+                                            if (t != null) Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                            else Icon(if (isVid) Icons.Filled.Movie else Icons.Filled.Image, null, tint = Palette.Muted)
+                                        } else {
+                                            Icon(fileIconForName(f.name), null, tint = Palette.Muted)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${Mime.humanSize(f.length())}  •  ${fmtDate(f.lastModified())}",
+                                            fontSize = 12.sp,
+                                            color = Palette.Muted,
+                                        )
+                                    }
+                                    Checkbox(checked = picked, onCheckedChange = { togglePick(cand) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAlbumSheet) {
+        AlbumPickerDialog(
+            ctx = ctx,
+            store = thumbStore,
+            albums = albums,
+            totalCount = allMedia.size,
+            selectedId = selectedAlbumId,
+            onSelect = { id -> selectedAlbumId = id; showAlbumSheet = false },
+            onDismiss = { showAlbumSheet = false },
+        )
+    }
+
+    previewCandidate?.let { cand ->
+        MediaPreviewDialog(
+            ctx = ctx,
+            candidate = cand,
+            picked = isPicked(cand.key),
+            onToggle = { togglePick(cand) },
+            onDismiss = { previewCandidate = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaGridTile(
+    ctx: Context,
+    store: PickerThumbStore,
+    key: String,
+    uri: Uri,
+    file: File?,
+    isVideo: Boolean,
+    durationMs: Long,
+    selectedNumber: Int?,
+    onToggle: () -> Unit,
+    onPreview: () -> Unit,
+) {
+    val thumb by produceState(initialValue = store.cached(key), key) {
+        value = store.load(ctx, key, uri, file, isVideo)
+    }
+    val selected = selectedNumber != null
+    Box(
+        Modifier.aspectRatio(1f)
+            .background(Palette.Panel2)
+            .then(if (selected) Modifier.border(3.dp, Palette.Accent) else Modifier)
+            .combinedClickable(onClick = onToggle, onLongClick = onPreview),
+    ) {
+        val t = thumb
+        if (t != null) {
+            Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Icon(
+                if (isVideo) Icons.Filled.Movie else Icons.Filled.Image,
+                null,
+                tint = Palette.Muted,
+                modifier = Modifier.align(Alignment.Center).size(30.dp),
+            )
+        }
+        if (selected) {
+            Box(Modifier.fillMaxSize().background(Color(0x40000000)))
+        }
+        if (isVideo) {
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                    .background(Color(0xAA000000), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                if (durationMs > 0) {
+                    Text(Media.fmtDuration(durationMs / 1000.0), color = Color.White, fontSize = 10.sp)
+                }
+            }
+        }
+        if (selectedNumber != null) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp)
+                    .clip(CircleShape).background(Palette.Accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("$selectedNumber", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        } else {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(5.dp).size(22.dp)
+                    .clip(CircleShape).background(Color(0x55000000))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderShortcutBar(
+    roots: List<Pair<String, File>>,
+    activeRoot: File,
+    currentDir: File,
+    onPickRoot: (File) -> Unit,
+    onPickDir: (File) -> Unit,
+) {
+    val quickDirs = remember(activeRoot) {
+        listOf("DCIM", "Pictures", "Movies", "Download", "Documents").mapNotNull { name ->
+            File(activeRoot, name).takeIf { it.isDirectory && it.canRead() }
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (roots.size > 1) {
+                roots.forEach { (label, r) ->
+                    FilterChip(
+                        selected = activeRoot.absolutePath == r.absolutePath,
+                        onClick = { onPickRoot(r) },
+                        leadingIcon = { Icon(Icons.Filled.SdStorage, null, Modifier.size(16.dp)) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            FilterChip(
+                selected = currentDir.absolutePath == activeRoot.absolutePath,
+                onClick = { onPickDir(activeRoot) },
+                label = { Text("หน้าหลัก") },
+            )
+            quickDirs.forEach { d ->
+                FilterChip(
+                    selected = currentDir.absolutePath == d.absolutePath,
+                    onClick = { onPickDir(d) },
+                    label = { Text(d.name) },
+                )
+            }
+        }
+        val rel = remember(currentDir, activeRoot) {
+            val base = activeRoot.absolutePath.trimEnd('/')
+            val cur = currentDir.absolutePath.trimEnd('/')
+            val raw = if (cur == base) "/" else cur.removePrefix(base)
+            if (raw.length > 48) "…" + raw.takeLast(47) else raw
+        }
+        Text(
+            rel,
+            fontSize = 11.sp,
+            color = Palette.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun AlbumPickerDialog(
+    ctx: Context,
+    store: PickerThumbStore,
+    albums: List<PickerAlbum>,
+    totalCount: Int,
+    selectedId: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("เลือกอัลบั้ม") },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                item(key = "__all__") {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .background(if (selectedId == null) Palette.Accent.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { onSelect(null) }.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Palette.Panel2), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Image, null, tint = Palette.Accent)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("รูปและวิดีโอทั้งหมด", fontWeight = FontWeight.SemiBold)
+                            Text("$totalCount รายการ", fontSize = 12.sp, color = Palette.Muted)
+                        }
+                        if (selectedId == null) Icon(Icons.Filled.Check, null, tint = Palette.Accent)
+                    }
+                }
+                items(albums, key = { it.id }) { alb ->
+                    val cov = alb.cover
+                    val thumb by produceState(initialValue = store.cached(cov.key), cov.key) {
+                        value = store.load(ctx, cov.key, cov.uri, cov.file, cov.isVideo)
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .background(if (selectedId == alb.id) Palette.Accent.copy(alpha = 0.2f) else Color.Transparent)
+                            .clickable { onSelect(alb.id) }.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Palette.Panel2), contentAlignment = Alignment.Center) {
+                            val t = thumb
+                            if (t != null) Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            else Icon(Icons.Filled.Folder, null, tint = Palette.Folder)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(alb.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                            Text("${alb.count} รายการ", fontSize = 12.sp, color = Palette.Muted)
+                        }
+                        if (selectedId == alb.id) Icon(Icons.Filled.Check, null, tint = Palette.Accent)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("ปิด") } },
+    )
+}
+
+@Composable
+private fun MediaPreviewDialog(
+    ctx: Context,
+    candidate: PickerCandidate,
+    picked: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var bmp by remember(candidate.key) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(candidate.key) { mutableStateOf(true) }
+    DisposableEffect(candidate.key) {
+        onDispose {
+            Media.wipeBitmap(bmp)
+            bmp = null
+        }
+    }
+    LaunchedEffect(candidate.key) {
+        loading = true
+        val decoded = withContext(Dispatchers.IO) { decodePickerPreview(ctx, candidate) }
+        bmp = decoded
+        loading = false
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color(0xF0000000))) {
+            val curBmp = bmp
+            when {
+                loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                curBmp != null -> Image(
+                    curBmp.asImageBitmap(),
+                    candidate.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(bottom = 84.dp, top = 56.dp),
+                )
+                else -> Text("แสดงตัวอย่างไม่ได้", color = Palette.Muted, modifier = Modifier.align(Alignment.Center))
+            }
+            Row(
+                Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "ปิด", tint = Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text(candidate.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                    val meta = buildString {
+                        append(Mime.humanSize(candidate.size))
+                        if (candidate.isVideo && candidate.durationMs > 0) append(" • ${Media.fmtDuration(candidate.durationMs / 1000.0)}")
+                    }
+                    Text(meta, color = Palette.Muted, fontSize = 12.sp)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Palette.Panel.copy(alpha = 0.92f))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text("ปิด") }
+                Button(onClick = { onToggle(); onDismiss() }) {
+                    Text(if (picked) "✓ เอาออกจากที่เลือก" else "เลือกไฟล์นี้")
+                }
+            }
+        }
+    }
+}
+
+private fun fileIconForName(name: String): ImageVector = when {
+    Mime.isAudio(name, "") -> Icons.Filled.Audiotrack
+    Mime.ext(name) == "pdf" -> Icons.Filled.PictureAsPdf
+    Mime.ext(name) in Mime.ARCHIVE_EXT -> Icons.Filled.Archive
+    Mime.isText(name, "") -> Icons.Filled.Description
+    else -> Icons.AutoMirrored.Filled.InsertDriveFile
+}
+
+private fun fmtDate(ms: Long): String = if (ms <= 0L) "" else
+    SimpleDateFormat("d MMM yy", Locale("th")).format(Date(ms))

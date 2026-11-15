@@ -33,11 +33,14 @@ import com.bestspace.vault.ui.Ask
 import com.bestspace.vault.ui.AskChoice
 import com.bestspace.vault.ui.AskConfirm
 import com.bestspace.vault.ui.AskCover
+import com.bestspace.vault.ui.AskInAppPick
 import com.bestspace.vault.ui.AskInfo
 import com.bestspace.vault.ui.AskInput
 import com.bestspace.vault.ui.AskShareMode
 import com.bestspace.vault.ui.Gate
+import com.bestspace.vault.ui.InAppPickResult
 import com.bestspace.vault.ui.MainActivity
+import com.bestspace.vault.ui.PickMode
 import com.bestspace.vault.ui.VaultModel
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.AfterClass
@@ -109,6 +112,7 @@ class RealUseTest {
     private lateinit var model: VaultModel
     private val asked = ArrayList<String>()
     @Volatile private var answering = true
+    @Volatile private var holdPicker = false
     private val M get() = args.getString("M")!!
 
     private fun check(name: String, ok: Boolean, detail: String = "") {
@@ -173,6 +177,7 @@ class RealUseTest {
             is AskShareMode -> r.complete("folder")
             is AskInfo -> { asked.add("แจ้ง: ${a.title}: ${a.text.take(160).replace('\n', ' ')}"); r.complete(Unit) }
             is AskCover -> r.complete("")
+            is AskInAppPick -> if (!holdPicker) r.complete(InAppPickResult.UseSystemPicker)
             else -> r.complete(null)
         }
     }
@@ -250,7 +255,20 @@ class RealUseTest {
         val root = main { model.vault.root }
         check("สร้างตู้ที่ /sdcard/.bestspace + .nomedia", root.absolutePath.endsWith("/.bestspace"))
 
-        // ---------------- 3) นำเข้าไฟล์ (ลบต้นฉบับ) ผ่านหน้าต่างเลือกไฟล์ของระบบ
+        // ---------------- 2.5) ตัวเลือกสื่อในแอป (ไม่ออกจากแอป → ย่อแอป/ปิดจอยังล็อคปกติ)
+        holdPicker = true
+        main { model.addMedia() }
+        val pickerShown = waitFor("ตัวเลือกสื่อในแอป", 5_000) { model.ask is AskInAppPick }
+        val pickerUi = dev.wait(Until.hasObject(By.textContains("เลือกรูป")), 5_000) == true
+        check("เปิด In-App Picker โดยไม่ปิดระบบล็อค (!suppressLock)", pickerShown && pickerUi && !main { model.suppressLock },
+            "ask=${main { model.ask?.javaClass?.simpleName }} suppress=${main { model.suppressLock }}")
+        dev.findObject(By.desc("กลับ"))?.click()
+        pause(400)
+        main { (model.ask as? AskInAppPick)?.result?.complete(null) }
+        holdPicker = false
+        idle()
+
+        // ---------------- 3) นำเข้าไฟล์ (ลบต้นฉบับ) ผ่านหน้าต่างเลือกไฟล์ของระบบ (fallback จาก In-App Picker)
         intending(hasAction(Intent.ACTION_OPEN_DOCUMENT))
             .respondWith(pickResult(docUri("Download/$img"), docUri("Download/$vid"), docUri("Download/$txt")))
         main { model.addFiles() }
