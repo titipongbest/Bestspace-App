@@ -365,6 +365,8 @@ class Vault(val root: File, val keyDir: File?) {
     var genStore: GenStore? = null
     @Volatile var rollback: Pair<Long, Long>? = null
         private set
+    @Volatile var indexRevision: Long = 0L
+        private set
 
     val isUnlocked get() = master != null
     fun exists() = metaFile.exists() || hasValidTmpMeta(root)
@@ -527,6 +529,7 @@ class Vault(val root: File, val keyDir: File?) {
         master = null
         index = null
         diskSig = null
+        indexRevision++
     }
 
     /** เปลี่ยนรหัส + หมุน master key ใหม่ (สำเนา vault.json เก่า + รหัสเก่า เปิดตู้ปัจจุบันไม่ได้อีก) */
@@ -670,6 +673,7 @@ class Vault(val root: File, val keyDir: File?) {
         }
         if (index!!["folders"] == null) index!!["folders"] = linkedMapOf<String, Any?>()
         if (index!!["files"] == null) index!!["files"] = linkedMapOf<String, Any?>()
+        indexRevision++
         noteGen(true)
         migrateKeys()
     }
@@ -691,7 +695,7 @@ class Vault(val root: File, val keyDir: File?) {
             try { openIndex(cur) } catch (_: BadKeyTag) { throw RemoteRekey() }
         }
         val (merged, gained) = mergeIndex(index!!, other)
-        index = merged; diskSig = sig(cur); externalMerges++
+        index = merged; diskSig = sig(cur); externalMerges++; indexRevision++
         return gained
     }
 
@@ -704,6 +708,7 @@ class Vault(val root: File, val keyDir: File?) {
         val data = sealIndex(idx, m)
         atomicWrite(indexFile, data)
         diskSig = sig(data)
+        indexRevision++
         noteGen(false)
     }
 
@@ -921,6 +926,43 @@ class Vault(val root: File, val keyDir: File?) {
         for (did in dids) {
             val f = dirs[did] as? MutableMap<String, Any?> ?: continue
             if (pinned) f["pinned"] = true else f.remove("pinned")
+        }
+        saveIndex()
+    }
+
+    /** อ่านการตั้งค่ามุมมอง (sort, cols) ของโฟลเดอร์จากดัชนีที่เข้ารหัส (did == null = หน้าหลักของตู้) */
+    @Synchronized fun folderView(did: String?): Pair<Int, Int> {
+        if (master == null || index == null) return 0 to 3
+        val s: Long
+        val c: Long
+        if (did == null) {
+            val idx = index!!
+            s = (idx["root_sort"] as? Number)?.toLong() ?: 0L
+            c = (idx["root_cols"] as? Number)?.toLong() ?: 3L
+        } else {
+            val f = folders()[did]?.asMap() ?: return 0 to 3
+            s = (f["sort"] as? Number)?.toLong() ?: 0L
+            c = (f["cols"] as? Number)?.toLong() ?: 3L
+        }
+        return s.toInt() to c.toInt().coerceIn(2, 6)
+    }
+
+    /** บันทึกการตั้งค่ามุมมอง (sort / cols) ของแต่ละโฟลเดอร์ลงในดัชนีที่เข้ารหัส (ไม่ทิ้งร่องรอยใน prefs) */
+    @Synchronized fun setFolderView(did: String?, sort: Int? = null, cols: Int? = null) {
+        need()
+        val target: MutableMap<String, Any?> = if (did == null) {
+            index!!
+        } else {
+            folders()[did] as? MutableMap<String, Any?> ?: return
+        }
+        val sortKey = if (did == null) "root_sort" else "sort"
+        val colsKey = if (did == null) "root_cols" else "cols"
+        if (sort != null) {
+            if (sort == 0) target.remove(sortKey) else target[sortKey] = sort.toLong()
+        }
+        if (cols != null) {
+            val clamped = cols.coerceIn(2, 6)
+            if (clamped == 3) target.remove(colsKey) else target[colsKey] = clamped.toLong()
         }
         saveIndex()
     }

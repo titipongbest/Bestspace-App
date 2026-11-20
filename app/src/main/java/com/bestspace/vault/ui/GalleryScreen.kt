@@ -3,23 +3,38 @@
 package com.bestspace.vault.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.scrollBy
-import kotlinx.coroutines.launch
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material.icons.filled.Wallpaper
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -104,13 +119,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bestspace.vault.core.Mime
 import com.bestspace.vault.core.Vault
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 
 @Composable
 fun GalleryScreen(model: VaultModel) {
     val l = model.listing
     val sel = model.selected
-    val grid = rememberLazyGridState()
+    val selSet by remember { derivedStateOf { sel.toHashSet() } }
+    // จำ LazyGridState แยกตามโฟลเดอร์ (ในหน่วยความจำเท่านั้น) → กดย้อนกลับแล้วอยู่ตำแหน่งเดิมทันทีตั้งแต่เฟรมแรก ไม่กระพริบ
+    val gridStates = remember { HashMap<String?, LazyGridState>() }
+    val listFolder = l.crumbs.lastOrNull()?.first
+    val stateKey = if (l.searching) "__search__" else listFolder
+    val grid = remember(stateKey) {
+        if (stateKey == "__search__") LazyGridState()
+        else gridStates.getOrPut(stateKey) { LazyGridState() }
+    }
+    LaunchedEffect(listFolder, l.searching) {
+        if (!l.searching) {
+            val keep = l.crumbs.map { it.first }.toSet()
+            gridStates.keys.retainAll(keep)
+        }
+    }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
@@ -124,23 +154,25 @@ fun GalleryScreen(model: VaultModel) {
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var autoScroll by remember { mutableFloatStateOf(0f) }
     val curL by rememberUpdatedState(l)
+    val curGrid by rememberUpdatedState(grid)
     val canReorder by rememberUpdatedState(!l.searching && model.busy == null)
     val items: List<Item> = if (dragKey != null || frozen === l) shown else l.items
-    fun itemAt(p: Offset) = grid.layoutInfo.visibleItemsInfo.firstOrNull { inf ->
+    fun itemAt(p: Offset) = curGrid.layoutInfo.visibleItemsInfo.firstOrNull { inf ->
         p.x >= inf.offset.x && p.x < inf.offset.x + inf.size.width && p.y >= inf.offset.y && p.y < inf.offset.y + inf.size.height
     }
     fun moveIfNeeded() {
+        val g = curGrid
         val k = dragKey ?: return
-        val inf = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k } ?: return
+        val inf = g.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k } ?: return
         val center = dragStart + dragDelta + Offset(inf.size.width / 2f, inf.size.height / 2f)
         val target = itemAt(center)?.takeIf { it.key != k } ?: return
         val from = shown.indexOfFirst { it.id == k }
         val to = shown.indexOfFirst { it.id == target.key }
         if (from < 0 || to < 0 || shown[to].isDir) return            // โฟลเดอร์อยู่ด้านบนเสมอ – ลากไฟล์ไปแทนที่ไม่ได้
-        val first = grid.firstVisibleItemIndex
-        val firstOff = grid.firstVisibleItemScrollOffset
+        val first = g.firstVisibleItemIndex
+        val firstOff = g.firstVisibleItemScrollOffset
         shown.add(to, shown.removeAt(from))
-        if (from == first || to == first) scope.launch { grid.scrollToItem(first, firstOff) }
+        if (from == first || to == first) scope.launch { g.scrollToItem(first, firstOff) }
     }
     fun finish(commit: Boolean) {
         val k = pressKey
@@ -150,7 +182,7 @@ fun GalleryScreen(model: VaultModel) {
         pressSelected = false
         pressKey = null; dragKey = null; dragDelta = Offset.Zero; autoScroll = 0f
     }
-    LaunchedEffect(dragKey) {                                     // ลากไปชิดขอบบน/ล่าง = เลื่อนรายการตาม
+    LaunchedEffect(dragKey, grid) {                                     // ลากไปชิดขอบบน/ล่าง = เลื่อนรายการตาม
         while (dragKey != null) {
             if (autoScroll != 0f) { grid.scrollBy(autoScroll); moveIfNeeded() }
             delay(16)
@@ -160,19 +192,6 @@ fun GalleryScreen(model: VaultModel) {
     LaunchedEffect(model.query) {
         if (model.query == lastQuery) return@LaunchedEffect
         delay(250); lastQuery = model.query; model.refresh()
-    }
-    // จำตำแหน่งเลื่อนของแต่ละโฟลเดอร์ (ในหน่วยความจำเท่านั้น) → กดย้อนกลับแล้วอยู่ที่เดิม, เข้าโฟลเดอร์ใหม่ = เริ่มบนสุด
-    val scrollMemo = remember { HashMap<String?, Pair<Int, Int>>() }
-    val listFolder = l.crumbs.lastOrNull()?.first
-    var prevFolder by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(listFolder, l.searching) {
-        if (l.searching) { try { grid.scrollToItem(0) } catch (_: Exception) {}; return@LaunchedEffect }
-        if (listFolder != prevFolder && prevFolder in l.crumbs.map { it.first }) scrollMemo.remove(listFolder)  // ลงไปโฟลเดอร์ย่อย
-        prevFolder = listFolder
-        val p = scrollMemo[listFolder]
-        try { grid.scrollToItem(p?.first ?: 0, p?.second ?: 0) } catch (_: Exception) {}
-        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
-            .collect { scrollMemo[listFolder] = it }
     }
     BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.searchOpen)) {
         when {
@@ -231,83 +250,99 @@ fun GalleryScreen(model: VaultModel) {
                         color = Palette.Muted, textAlign = TextAlign.Center)
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(model.columns),
-                    state = grid,
-                    userScrollEnabled = pressKey == null,
-                    modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { off ->
-                                val inf = itemAt(off)
-                                if (inf != null) {
-                                    pressKey = inf.key as? String
-                                    dragStart = Offset(inf.offset.x.toFloat(), inf.offset.y.toFloat())
-                                    dragDelta = Offset.Zero
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    // เลือกทันทีที่เครื่องสั่น ไม่ต้องรอปล่อยนิ้ว
+                Box(Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(model.columns),
+                        state = grid,
+                        userScrollEnabled = pressKey == null,
+                        modifier = Modifier.fillMaxSize().pointerInput(grid) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { off ->
+                                    val inf = itemAt(off)
+                                    if (inf != null) {
+                                        pressKey = inf.key as? String
+                                        dragStart = Offset(inf.offset.x.toFloat(), inf.offset.y.toFloat())
+                                        dragDelta = Offset.Zero
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        // เลือกทันทีที่เครื่องสั่น ไม่ต้องรอปล่อยนิ้ว
+                                        val k = pressKey
+                                        pressSelected = k != null && k !in sel
+                                        if (k != null && pressSelected) sel.add(k)
+                                    }
+                                },
+                                onDrag = { change, amount ->
                                     val k = pressKey
-                                    pressSelected = k != null && k !in sel
-                                    if (k != null && pressSelected) sel.add(k)
-                                }
-                            },
-                            onDrag = { change, amount ->
-                                val k = pressKey
-                                if (k != null) {
-                                    change.consume()
-                                    dragDelta += amount
-                                    if (dragKey == null && dragDelta.getDistance() > viewConfiguration.touchSlop && canReorder) {
-                                        val now = if (frozen === curL) shown.toList() else curL.items
-                                        if (now.firstOrNull { it.id == k }?.isDir == false) {
-                                            shown.clear(); shown.addAll(now); dragKey = k
-                                            // กลายเป็นการลากจัดลำดับ → ยกเลิกการเลือกที่เพิ่งเพิ่มตอนกดค้าง (เหมือนเดิม)
-                                            if (pressSelected) { sel.remove(k); pressSelected = false }
+                                    if (k != null) {
+                                        change.consume()
+                                        dragDelta += amount
+                                        if (dragKey == null && dragDelta.getDistance() > viewConfiguration.touchSlop && canReorder) {
+                                            val now = if (frozen === curL) shown.toList() else curL.items
+                                            if (now.firstOrNull { it.id == k }?.isDir == false) {
+                                                shown.clear(); shown.addAll(now); dragKey = k
+                                                // กลายเป็นการลากจัดลำดับ → ยกเลิกการเลือกที่เพิ่งเพิ่มตอนกดค้าง (เหมือนเดิม)
+                                                if (pressSelected) { sel.remove(k); pressSelected = false }
+                                            }
+                                        }
+                                        if (dragKey != null) {
+                                            moveIfNeeded()
+                                            val y = change.position.y
+                                            val edge = 72.dp.toPx()
+                                            autoScroll = when {
+                                                y < edge -> -((edge - y) / edge).coerceIn(0f, 1f) * 28f
+                                                y > size.height - edge -> ((y - (size.height - edge)) / edge).coerceIn(0f, 1f) * 28f
+                                                else -> 0f
+                                            }
                                         }
                                     }
-                                    if (dragKey != null) {
-                                        moveIfNeeded()
-                                        val y = change.position.y
-                                        val edge = 72.dp.toPx()
-                                        autoScroll = when {
-                                            y < edge -> -((edge - y) / edge).coerceIn(0f, 1f) * 28f
-                                            y > size.height - edge -> ((y - (size.height - edge)) / edge).coerceIn(0f, 1f) * 28f
-                                            else -> 0f
+                                },
+                                onDragEnd = { finish(true) },
+                                onDragCancel = { finish(false) },
+                            )
+                        },
+                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(
+                            items = items,
+                            key = { it.id },
+                            contentType = { if (it.isDir) 0 else if (it.media) 1 else if (it.text) 2 else 3 },
+                        ) { item ->
+                            val isSel = item.id in selSet
+                            val dragging = item.id == dragKey
+                            Box(
+                                if (dragging) Modifier.zIndex(1f).graphicsLayer {
+                                    val inf = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.id }
+                                    if (inf != null) {
+                                        translationX = dragStart.x + dragDelta.x - inf.offset.x
+                                        translationY = dragStart.y + dragDelta.y - inf.offset.y
+                                    }
+                                    scaleX = 1.08f; scaleY = 1.08f; alpha = 0.92f
+                                } else if (dragKey != null) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                else Modifier
+                            ) {
+                                Tile(model, item, isSel,
+                                    isScrolling = { grid.isScrollInProgress },
+                                    onClick = {
+                                        when {
+                                            pressKey != null -> {}               // ปล่อยนิ้วหลังกดค้าง – จัดการใน finish()
+                                            sel.isNotEmpty() -> if (isSel) sel.remove(item.id) else sel.add(item.id)
+                                            item.isDir -> model.openFolder(item.id)
+                                            else -> model.openViewer(item.id)
                                         }
-                                    }
-                                }
-                            },
-                            onDragEnd = { finish(true) },
-                            onDragCancel = { finish(false) },
-                        )
-                    },
-                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 96.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(items, key = { it.id }) { item ->
-                        val isSel = item.id in sel
-                        val dragging = item.id == dragKey
-                        Box(
-                            if (dragging) Modifier.zIndex(1f).graphicsLayer {
-                                val inf = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.id }
-                                if (inf != null) {
-                                    translationX = dragStart.x + dragDelta.x - inf.offset.x
-                                    translationY = dragStart.y + dragDelta.y - inf.offset.y
-                                }
-                                scaleX = 1.08f; scaleY = 1.08f; alpha = 0.92f
-                            } else if (dragKey != null) Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
-                            else Modifier
-                        ) {
-                            Tile(model, item, isSel,
-                                onClick = {
-                                    when {
-                                        pressKey != null -> {}               // ปล่อยนิ้วหลังกดค้าง – จัดการใน finish()
-                                        sel.isNotEmpty() -> if (isSel) sel.remove(item.id) else sel.add(item.id)
-                                        item.isDir -> model.openFolder(item.id)
-                                        else -> model.openViewer(item.id)
-                                    }
-                                })
+                                    })
+                            }
                         }
                     }
+                    GridFastScrollbar(
+                        state = grid,
+                        totalItems = items.size,
+                        columns = model.columns,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        enabled = dragKey == null && pressKey == null,
+                        spacingDp = 8.dp,
+                        bottomInset = if (sel.isEmpty()) 88.dp else 12.dp,
+                    )
                 }
             }
         }
@@ -453,10 +488,18 @@ fun iconFor(item: Item): ImageVector = when {
 }
 
 @Composable
-private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -> Unit) {
+private fun Tile(
+    model: VaultModel,
+    item: Item,
+    selected: Boolean,
+    isScrolling: () -> Boolean = { false },
+    onClick: () -> Unit,
+) {
     val thumbId = if (item.isDir) item.cover else if (item.media) item.id else null
     val thumb by produceState(initialValue = thumbId?.let { model.thumbCached(it) }, thumbId, model.thumbEpoch) {
-        value = thumbId?.let { model.thumb(it) }
+        if (value != null || thumbId == null) return@produceState
+        if (isScrolling()) delay(45)
+        value = model.thumb(thumbId)
     }
     Column(Modifier.combinedClickable(onClick = onClick)) {
         Box(
@@ -474,7 +517,11 @@ private fun Tile(model: VaultModel, item: Item, selected: Boolean, onClick: () -
                         .background(Color(0xAA000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
             } else if (t == null && item.text) {
                 // ไฟล์ข้อความ: แสดงข้อความต้นไฟล์เท่าที่ช่องพอใส่ (ถอดรหัสในหน่วยความจำเท่านั้น)
-                val snip by produceState(initialValue = model.snippetCached(item.id), item.id) { value = model.snippet(item.id) }
+                val snip by produceState(initialValue = model.snippetCached(item.id), item.id) {
+                    if (value != null) return@produceState
+                    if (isScrolling()) delay(45)
+                    value = model.snippet(item.id)
+                }
                 val s = snip
                 if (s.isNullOrBlank()) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(iconFor(item), null, tint = Palette.Muted, modifier = Modifier.size(36.dp))
@@ -554,4 +601,211 @@ fun CoverPickerDialog(model: VaultModel, a: AskCover) {
         confirmButton = { TextButton(onClick = { a.result.complete("") }) { Text("อัตโนมัติ (ล่าสุด)") } },
         dismissButton = { TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") } },
     )
+}
+
+@Composable
+fun GridFastScrollbar(
+    state: LazyGridState,
+    totalItems: Int,
+    columns: Int,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    spacingDp: Dp = 8.dp,
+    bottomInset: Dp = 12.dp,
+) {
+    if (!enabled || totalItems <= 0) return
+    val canScroll by remember(state) { derivedStateOf { state.canScrollForward || state.canScrollBackward } }
+    if (!canScroll) return
+    val density = LocalDensity.current
+    val spacingPx = with(density) { spacingDp.toPx() }
+    val scrollFrac by remember(state, totalItems, columns, spacingPx) {
+        derivedStateOf {
+            val info = state.layoutInfo
+            val vis = info.visibleItemsInfo
+            if (vis.isEmpty() || totalItems <= 0) return@derivedStateOf 0f
+            if (!state.canScrollBackward) return@derivedStateOf 0f
+            if (!state.canScrollForward) return@derivedStateOf 1f
+            val first = vis.first()
+            val cols = columns.coerceAtLeast(1)
+            val totalRows = (totalItems + cols - 1) / cols
+            val firstRow = first.index / cols
+            val rowPx = (vis.maxOfOrNull { it.size.height }?.toFloat() ?: 1f) + spacingPx
+            val viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val totalPx = (totalRows * rowPx + info.afterContentPadding).coerceAtLeast(viewportPx + 1f)
+            val curPx = (firstRow * rowPx - first.offset.y + info.beforeContentPadding).coerceAtLeast(0f)
+            (curPx / (totalPx - viewportPx)).coerceIn(0f, 1f)
+        }
+    }
+    val curState by rememberUpdatedState(state)
+    val curTotal by rememberUpdatedState(totalItems)
+    val curCols by rememberUpdatedState(columns)
+    FastScrollbarTrack(
+        scrollFraction = scrollFrac,
+        isScrolling = state.isScrollInProgress,
+        modifier = modifier,
+        bottomInset = bottomInset,
+        onScrub = { frac ->
+            val st = curState
+            val count = curTotal
+            val cols = curCols.coerceAtLeast(1)
+            if (count <= 0) return@FastScrollbarTrack
+            val info = st.layoutInfo
+            val vis = info.visibleItemsInfo
+            val totalRows = (count + cols - 1) / cols
+            val rowPx = (vis.maxOfOrNull { it.size.height }?.toFloat() ?: 120f) + spacingPx
+            val viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val maxScroll = (totalRows * rowPx + info.afterContentPadding - viewportPx).coerceAtLeast(0f)
+            val targetPx = frac * maxScroll
+            val targetRow = (targetPx / rowPx).toInt().coerceIn(0, (totalRows - 1).coerceAtLeast(0))
+            val targetIdx = (targetRow * cols).coerceIn(0, (count - 1).coerceAtLeast(0))
+            val rowOff = (targetPx - targetRow * rowPx).toInt().coerceAtLeast(0)
+            st.scrollToItem(targetIdx, rowOff)
+        },
+    )
+}
+
+@Composable
+fun ListFastScrollbar(
+    state: LazyListState,
+    totalItems: Int,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    bottomInset: Dp = 12.dp,
+) {
+    if (!enabled || totalItems <= 0) return
+    val canScroll by remember(state) { derivedStateOf { state.canScrollForward || state.canScrollBackward } }
+    if (!canScroll) return
+    val scrollFrac by remember(state, totalItems) {
+        derivedStateOf {
+            val info = state.layoutInfo
+            val vis = info.visibleItemsInfo
+            if (vis.isEmpty() || totalItems <= 0) return@derivedStateOf 0f
+            if (!state.canScrollBackward) return@derivedStateOf 0f
+            if (!state.canScrollForward) return@derivedStateOf 1f
+            val first = vis.first()
+            val avgPx = vis.map { it.size }.average().toFloat().coerceAtLeast(1f)
+            val viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val totalPx = (totalItems * avgPx + info.afterContentPadding).coerceAtLeast(viewportPx + 1f)
+            val curPx = (first.index * avgPx - first.offset + info.beforeContentPadding).coerceAtLeast(0f)
+            (curPx / (totalPx - viewportPx)).coerceIn(0f, 1f)
+        }
+    }
+    val curState by rememberUpdatedState(state)
+    val curTotal by rememberUpdatedState(totalItems)
+    FastScrollbarTrack(
+        scrollFraction = scrollFrac,
+        isScrolling = state.isScrollInProgress,
+        modifier = modifier,
+        bottomInset = bottomInset,
+        onScrub = { frac ->
+            val st = curState
+            val count = curTotal
+            if (count <= 0) return@FastScrollbarTrack
+            val info = st.layoutInfo
+            val vis = info.visibleItemsInfo
+            val avgPx = if (vis.isNotEmpty()) vis.map { it.size }.average().toFloat().coerceAtLeast(1f) else 120f
+            val viewportPx = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+            val maxScroll = (count * avgPx + info.afterContentPadding - viewportPx).coerceAtLeast(0f)
+            val targetPx = frac * maxScroll
+            val targetIdx = (targetPx / avgPx).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+            val off = (targetPx - targetIdx * avgPx).toInt().coerceAtLeast(0)
+            st.scrollToItem(targetIdx, off)
+        },
+    )
+}
+
+@Composable
+private fun FastScrollbarTrack(
+    scrollFraction: Float,
+    isScrolling: Boolean,
+    modifier: Modifier = Modifier,
+    bottomInset: Dp = 12.dp,
+    onScrub: suspend (Float) -> Unit,
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragFrac by remember { mutableFloatStateOf(0f) }
+    var active by remember { mutableStateOf(false) }
+    var trackHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val thumbHeightDp = 42.dp
+    val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+    val curOnScrub by rememberUpdatedState(onScrub)
+    val scrubChannel = remember { Channel<Float>(Channel.CONFLATED) }
+
+    LaunchedEffect(Unit) {
+        for (f in scrubChannel) curOnScrub(f)
+    }
+
+    LaunchedEffect(isScrolling, dragging) {
+        if (isScrolling || dragging) {
+            active = true
+        } else {
+            delay(1000)
+            active = false
+        }
+    }
+
+    val thumbAlpha by animateFloatAsState(
+        targetValue = when {
+            dragging -> 1f
+            active -> 0.72f
+            else -> 0.28f
+        },
+        animationSpec = tween(durationMillis = if (active || dragging) 120 else 300),
+        label = "sbAlpha",
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = when {
+            dragging -> 7.dp
+            active -> 5.dp
+            else -> 3.5.dp
+        },
+        animationSpec = tween(120),
+        label = "sbWidth",
+    )
+
+    val frac = if (dragging) dragFrac else scrollFraction
+
+    fun scrubAt(yPx: Float) {
+        if (trackHeightPx <= 0) return
+        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val f = ((yPx - thumbHeightPx / 2f) / usable).coerceIn(0f, 1f)
+        dragFrac = f
+        scrubChannel.trySend(f)
+    }
+
+    Box(
+        modifier
+            .fillMaxHeight()
+            .padding(top = 6.dp, bottom = bottomInset, end = 2.dp)
+            .width(20.dp)
+            .onSizeChanged { trackHeightPx = it.height }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragStart = { off ->
+                        dragging = true
+                        scrubAt(off.y)
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        scrubAt(change.position.y)
+                    },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                )
+            },
+    ) {
+        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
+        val thumbY = (frac * usable).toInt()
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .offset { IntOffset(0, thumbY) }
+                .width(thumbWidth)
+                .height(thumbHeightDp)
+                .alpha(thumbAlpha)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (dragging) Palette.Accent else Color.White)
+        )
+    }
 }
