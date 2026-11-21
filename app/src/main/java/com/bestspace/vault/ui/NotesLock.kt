@@ -228,7 +228,7 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
     val bio = act != null && NotesLockStore.bio(ctx) && Bio.available(ctx)
     val scan: () -> Unit = {
         if (bio && !checking) scope.launch {
-            when (val r = Bio.prompt(act!!, "โน้ต", "สแกนนิ้วเพื่อเปิดโน้ต", "ใช้รหัส")) {
+            when (val r = Bio.prompt(act!!, "Note spc", "สแกนนิ้วเพื่อเปิดโน้ต", "ใช้รหัส")) {
                 is Bio.Result.Ok -> { NotesLockStore.recordOk(ctx); msg = null; onUnlocked() }
                 is Bio.Result.Error -> msg = r.msg
                 else -> {}
@@ -255,7 +255,7 @@ fun NotesLockScreen(onUnlocked: () -> Unit) {
         }
     }
     PinPage(
-        title = "โน้ต",
+        title = "Note spc",
         sub = "ใส่รหัสเพื่อเปิดโน้ต",
         msg = if (waitSec > 0) "ใส่รหัสผิดหลายครั้ง – รออีก ${fmtWait(waitSec)}" else if (checking) "กำลังตรวจรหัส…" else msg,
         buf = pin, onInput = {}, onDone = go, enabled = !checking && waitSec == 0L,

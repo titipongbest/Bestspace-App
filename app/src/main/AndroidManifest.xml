@@ -37,7 +37,7 @@
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="BestSpace"
+        android:label="Note spc"
         android:supportsRtl="true"
         android:theme="@style/Theme.BestSpace"
         tools:targetApi="35">

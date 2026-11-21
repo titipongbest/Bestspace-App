@@ -132,7 +132,7 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("โน้ต", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg)
+                    Text("Note spc", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg)
                     val left = notes.count { !it.done }
                     Text(if (notes.isEmpty()) "ยังไม่มีรายการ" else "เหลือ $left จาก ${notes.size} รายการ",
                         fontSize = 13.sp, color = NoteColors.Muted)
