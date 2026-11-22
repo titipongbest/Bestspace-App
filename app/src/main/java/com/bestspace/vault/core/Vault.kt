@@ -1243,6 +1243,34 @@ class Vault(val root: File, val keyDir: File?) {
         saveIndex()
     }
 
+    /** เปลี่ยนชื่อหลายไฟล์/โฟลเดอร์พร้อมกัน บันทึกดัชนีครั้งเดียว */
+    @Synchronized fun renameMany(pairs: List<Pair<String, String>>) {
+        need()
+        if (pairs.isEmpty()) return
+        val ds = folders()
+        val fs = files()
+        // ตรวจชื่อโฟลเดอร์ทั้งหมดก่อน (รองรับกรณีสลับชื่อกันในชุดเดียวกัน)
+        val batchDirs = pairs.map { it.first }.filter { isDir(it) }.toSet()
+        val pendingByParent = HashMap<String?, HashSet<String>>()
+        for ((id, rawName) in pairs) {
+            if (isDir(id)) {
+                val f = ds[id] as? MutableMap<String, Any?> ?: throw VaultException("ไม่พบโฟลเดอร์")
+                val p = parentOf(id)
+                val clean = cleanName(rawName)
+                val used = pendingByParent.getOrPut(p) {
+                    ds.entries.filter { it.key !in batchDirs && parentOf(it.key) == p }
+                        .mapNotNull { it.value.asMap()["name"].asStr()?.lowercase() }.toHashSet()
+                }
+                if (!used.add(clean.lowercase())) throw VaultException("มีโฟลเดอร์ชื่อ “$clean” อยู่แล้ว")
+                f["name"] = clean
+            } else {
+                val e = fs[id] as? MutableMap<String, Any?> ?: continue
+                e["name"] = cleanName(rawName)
+            }
+        }
+        saveIndex()
+    }
+
     // ------------------------------------------------------------------ ภาพย่อ (.bst)
     fun readThumb(fid: String): ByteArray? {
         entry(fid)

@@ -107,6 +107,12 @@ class AskClear : Ask<Set<String>?>()
 class AskShareMode(val count: Int) : Ask<String?>()                           // "folder" / "apps"
 /** เลือกภาพปกโฟลเดอร์ → fid, "" = อัตโนมัติ, null = ยกเลิก */
 class AskCover(val folderName: String, val items: List<Item>, val current: String?) : Ask<String?>()
+/** เปลี่ยนชื่อ 1 หรือหลายรายการพร้อมกัน (รองรับ Tag <name>, <date>, <counter>) */
+class AskRename(
+    val targets: List<RenameTarget>,
+    val existingByParent: Map<String?, Set<String>>,
+    val dateStr: String,
+) : Ask<String?>()
 
 /** ช่องทางเรียกหน้าต่างของระบบจาก MainActivity */
 interface Bridge {
@@ -1772,14 +1778,49 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         viewer = ViewerState(ids, 0, focusText = true)
     }
 
-    fun rename(id: String) = flow {
-        val old = synchronized(vault) {
-            if (Vault.isDir(id)) vault.folders()[id].asMap()["name"].asStr() else vault.files()[id].asMap()["name"].asStr()
-        } ?: return@flow
-        val new = show(AskInput("เปลี่ยนชื่อ", "ชื่อใหม่", old)) ?: return@flow
-        if (new.isBlank() || new.trim() == old) return@flow
-        task("กำลังเปลี่ยนชื่อ…") { if (Vault.isDir(id)) vault.renameFolder(id, new.trim()) else vault.rename(id, new.trim()) }
+    fun rename(id: String) = renameMany(listOf(id))
+
+    fun renameMany(ids: List<String>) = flow {
+        if (ids.isEmpty()) return@flow
+        // เรียงตามลำดับที่เห็นบนหน้าจอ เพื่อให้ <counter> 001, 002, … ตรงกับสายตา
+        val orderIdx = listing.items.withIndex().associate { it.value.id to it.index }
+        val orderedIds = ids.distinct().sortedBy { orderIdx[it] ?: Int.MAX_VALUE }
+        val (targets, existingByParent) = synchronized(vault) {
+            val fs = vault.files()
+            val ds = vault.folders()
+            val batchSet = orderedIds.toSet()
+            val ts = orderedIds.mapNotNull { id ->
+                val isDir = Vault.isDir(id)
+                val name = if (isDir) ds[id]?.asMap()?.get("name").asStr() else fs[id]?.asMap()?.get("name").asStr()
+                name?.let { RenameTarget(id, it, isDir, vault.parentOf(id)) }
+            }
+            val parents = ts.map { it.parent }.toSet()
+            val existing = HashMap<String?, HashSet<String>>()
+            for (p in parents) existing[p] = HashSet()
+            for ((fid, fv) in fs) {
+                if (fid in batchSet) continue
+                val p = vault.parentOf(fid)
+                if (p in existing) fv.asMap()["name"].asStr()?.let { existing[p]!!.add(it) }
+            }
+            for ((did, dv) in ds) {
+                if (did in batchSet) continue
+                val p = vault.parentOf(did)
+                if (p in existing) dv.asMap()["name"].asStr()?.let { existing[p]!!.add(it) }
+            }
+            ts to existing
+        }
+        if (targets.isEmpty()) return@flow
+        val dateStr = RenameTemplate.todayStr()
+        val pattern = show(AskRename(targets, existingByParent, dateStr)) ?: return@flow
+        if (pattern.isBlank()) return@flow
+        val resolved = RenameTemplate.resolveBatch(pattern, targets, existingByParent, dateStr)
+        val oldMap = targets.associate { it.id to it.oldName }
+        val changed = resolved.filter { (id, newName) -> newName.isNotBlank() && newName != oldMap[id] }
+        if (changed.isEmpty()) return@flow
+        task("กำลังเปลี่ยนชื่อ…") { vault.renameMany(changed) }
+        if (targets.size > 1) selected.clear()
         refresh()
+        if (changed.size > 1) notice = "✓ เปลี่ยนชื่อ ${changed.size} รายการแล้ว"
     }
 
     fun move(ids: List<String>) = flow {

@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowRight
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -42,6 +43,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -305,6 +308,7 @@ private fun AskDialog(model: VaultModel, a: Ask<*>) {
         is AskMove -> MoveDialog(model, a)
         is AskClear -> ClearDialog(a)
         is AskCover -> CoverPickerDialog(model, a)
+        is AskRename -> RenameDialog(a)
         is AskInAppPick -> {}
         is AskShareMode -> AlertDialog(
             onDismissRequest = { a.result.complete(null) },
@@ -501,3 +505,94 @@ private fun Opt(v: Boolean, set: (Boolean) -> Unit, text: String, note: String =
         }
     }
 }
+
+@Composable
+private fun RenameDialog(a: AskRename) {
+    val single = a.targets.size == 1
+    var v by remember(a) { mutableStateOf(if (single) a.targets[0].oldName else "") }
+    var tagMenu by remember(a) { mutableStateOf(false) }
+    var etRef by remember(a) { mutableStateOf<SecureEditText?>(null) }
+
+    fun insertTag(tag: String) {
+        val et = etRef
+        if (et != null) {
+            val start = minOf(et.selectionStart, et.selectionEnd).coerceAtLeast(0)
+            val end = maxOf(et.selectionStart, et.selectionEnd).coerceAtLeast(0)
+            et.text.replace(start, end, tag)
+            et.setSelection((start + tag.length).coerceAtMost(et.text.length))
+        } else {
+            v += tag
+        }
+    }
+
+    val preview = remember(v, a) {
+        if (v.isBlank()) emptyList()
+        else RenameTemplate.resolveBatch(v, a.targets.take(3), a.existingByParent, a.dateStr)
+    }
+
+    AlertDialog(
+        onDismissRequest = { a.result.complete(null) },
+        title = { Text(if (single) "เปลี่ยนชื่อ" else "เปลี่ยนชื่อ ${a.targets.size} รายการ") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
+                    IncognitoField(
+                        value = v,
+                        onChange = { v = it },
+                        label = if (single) "ชื่อใหม่" else "รูปแบบชื่อใหม่",
+                        modifier = Modifier.weight(1f),
+                        password = false,
+                        autoFocus = true,
+                        onDone = { if (v.isNotBlank()) a.result.complete(v) },
+                        onEditText = { etRef = it },
+                    )
+                    Box {
+                        IconButton(onClick = { tagMenu = true }) {
+                            Icon(Icons.Filled.Add, "แทรก Tag", tint = Palette.Accent)
+                        }
+                        DropdownMenu(tagMenu, { tagMenu = false }) {
+                            for ((tag, desc) in RenameTemplate.TAGS) {
+                                val extra = if (tag == "<date>") " (${a.dateStr})" else ""
+                                DropdownMenuItem(
+                                    text = { Text("$tag  —  $desc$extra") },
+                                    onClick = { tagMenu = false; insertTag(tag) },
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "กด + เพื่อแทรก <name> <date> <counter> (นามสกุลไฟล์เดิมคงไว้ให้อัตโนมัติ)",
+                    fontSize = 11.sp,
+                    color = Palette.Muted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                if (preview.isNotEmpty() && (!single || RenameTemplate.hasTag(v))) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Palette.Panel2)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text("ตัวอย่าง:", fontSize = 11.sp, color = Palette.Muted, fontWeight = FontWeight.SemiBold)
+                        for ((_, newName) in preview) {
+                            Text(newName, fontSize = 12.sp, color = Palette.Fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (a.targets.size > preview.size) {
+                            Text("… และอีก ${a.targets.size - preview.size} รายการ", fontSize = 11.sp, color = Palette.Muted)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { a.result.complete(v) }, enabled = v.isNotBlank()) { Text("ตกลง") }
+        },
+        dismissButton = {
+            TextButton(onClick = { a.result.complete(null) }) { Text("ยกเลิก") }
+        },
+    )
+}
+

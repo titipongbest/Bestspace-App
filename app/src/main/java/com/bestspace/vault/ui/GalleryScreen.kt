@@ -467,7 +467,10 @@ private fun SelectionBar(model: VaultModel) {
                     DropdownMenuItem(text = { Text("⇡ ส่งออก (ถอดรหัส)…") }, onClick = { menu = false; model.exportItems(sel.toList()) })
                     DropdownMenuItem(text = { Text("☁ แชร์แบบเข้ารหัส (.bsx)…") }, onClick = { menu = false; model.shareItems(sel.toList()) })
                     DropdownMenuItem(text = { Text("📁 ย้ายไปโฟลเดอร์…") }, onClick = { menu = false; model.move(sel.toList()) })
-                    if (one != null) DropdownMenuItem(text = { Text("✏ เปลี่ยนชื่อ…") }, onClick = { menu = false; model.rename(one) })
+                    if (sel.isNotEmpty()) DropdownMenuItem(
+                        text = { Text(if (sel.size == 1) "✏ เปลี่ยนชื่อ…" else "✏ เปลี่ยนชื่อ (${sel.size})…") },
+                        onClick = { menu = false; model.renameMany(sel.toList()) },
+                    )
                     val oneItem = one?.let { id -> model.listing.items.firstOrNull { it.id == id } }
                     if (oneItem != null && oneItem.media && model.folder != null && !model.listing.searching)
                         DropdownMenuItem(text = { Text("🖼 ตั้งเป็นภาพปกโฟลเดอร์นี้") }, onClick = { menu = false; model.setFolderCoverTo(oneItem.id) })

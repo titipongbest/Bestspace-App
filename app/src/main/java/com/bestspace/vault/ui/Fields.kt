@@ -265,13 +265,19 @@ fun IncognitoField(
     onDone: (() -> Unit)? = null,
     textColor: androidx.compose.ui.graphics.Color = Palette.Fg,
     labelColor: androidx.compose.ui.graphics.Color = Palette.Muted,
+    onEditText: ((SecureEditText?) -> Unit)? = null,
 ) {
     var show by remember { mutableStateOf(false) }
     val change by rememberUpdatedState(onChange)
     val done by rememberUpdatedState(onDone)
+    val refCb by rememberUpdatedState(onEditText)
     var ref by remember { mutableStateOf<SecureEditText?>(null) }
-    if (password) DisposableEffect(Unit) {
-        onDispose { wipeEditable(ref?.text); ref = null }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (password) wipeEditable(ref?.text)
+            ref = null
+            refCb?.invoke(null)
+        }
     }
     Column(modifier) {
         Text(label, fontSize = 13.sp, color = labelColor)
@@ -281,6 +287,7 @@ fun IncognitoField(
                 factory = { ctx ->
                     SecureEditText(ctx).apply {
                         ref = this
+                        refCb?.invoke(this)
                         setTextColor(textColor.toArgb())
                         setHintTextColor(labelColor.toArgb())
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -310,6 +317,7 @@ fun IncognitoField(
                 },
                 update = { et ->
                     ref = et
+                    refCb?.invoke(et)
                     if (et.text.toString() != value) { et.setText(value); et.setSelection(et.text.length) }
                     val t = typeFor(password, show)
                     if (et.inputType != t) {
