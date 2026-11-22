@@ -3,11 +3,10 @@
 package com.bestspace.vault.ui
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +40,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,9 +49,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -62,11 +63,12 @@ import org.json.JSONObject
 /**
  * หน้าพราง: แอปจดโน้ต/สิ่งที่ต้องทำธรรมดา ๆ
  * – แตะปุ่ม + = เพิ่มโน้ตตามปกติ
- * – กดปุ่ม + ค้างไว้ 2 วินาที = เข้าหน้ารหัสผ่านของตู้ (ไม่มีสั่น/ภาพบอกใบ้)
+ * – แตะข้อความ "แตะ + เพื่อเพิ่มสิ่งที่ต้องทำ" รัว ๆ 4 ครั้ง = เข้าหน้ารหัสผ่านของตู้ (ไม่มีสั่น/ภาพบอกใบ้)
  * โน้ตเก็บแยกจากตู้ (SharedPreferences ของแอป) ไม่เกี่ยวกับข้อมูลที่เข้ารหัส
  */
 object DecoyNotes {
-    const val HOLD_MS = 2000L
+    const val REVEAL_TAPS = 4
+    const val REVEAL_WINDOW_MS = 1500L
 
     data class Note(val id: Long, val text: String, val done: Boolean)
 
@@ -120,6 +122,8 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
     var settings by remember { mutableStateOf(false) }
     val locked = remember(settings) { NotesLockStore.isSet(ctx) }
     val hold by rememberUpdatedState(onHold)
+    var tapCount by remember { mutableIntStateOf(0) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
     fun persist() = DecoyNotes.save(ctx, notes.toList())
 
     if (settings) {
@@ -151,7 +155,25 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
             }
             if (notes.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("แตะ + เพื่อเพิ่มสิ่งที่ต้องทำ", color = NoteColors.Muted)
+                    Text(
+                        "แตะ + เพื่อเพิ่มสิ่งที่ต้องทำ",
+                        color = NoteColors.Muted,
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                val now = SystemClock.elapsedRealtime()
+                                tapCount = if (now - lastTapMs <= DecoyNotes.REVEAL_WINDOW_MS) tapCount + 1 else 1
+                                lastTapMs = now
+                                if (tapCount >= DecoyNotes.REVEAL_TAPS) {
+                                    tapCount = 0
+                                    lastTapMs = 0L
+                                    hold()
+                                }
+                            }
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
+                    )
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),
@@ -181,23 +203,11 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
             }
         }
 
-        // ปุ่มเพิ่มโน้ต – แตะ = เพิ่มโน้ต, ค้าง 2 วิ = เปิดหน้ารหัสผ่าน
+        // ปุ่มเพิ่มโน้ต – แตะ = เพิ่มโน้ตตามปกติ
         Box(
             Modifier.align(Alignment.BottomEnd).padding(20.dp).size(60.dp)
-                .shadow(6.dp, CircleShape).background(NoteColors.Accent, CircleShape)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        var released = false
-                        val up = withTimeoutOrNull(DecoyNotes.HOLD_MS) {
-                            waitForUpOrCancellation().also { released = true }
-                        }
-                        when {
-                            !released -> hold()                  // ค้างครบ 2 วิ
-                            up != null -> { up.consume(); adding = true }   // แตะปกติ
-                        }
-                    }
-                },
+                .shadow(6.dp, CircleShape).clip(CircleShape).background(NoteColors.Accent, CircleShape)
+                .clickable { adding = true },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Add, "เพิ่มโน้ต", tint = NoteColors.OnAccent, modifier = Modifier.size(28.dp))
