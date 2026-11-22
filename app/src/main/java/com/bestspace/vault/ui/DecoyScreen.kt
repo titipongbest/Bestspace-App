@@ -63,7 +63,7 @@ import org.json.JSONObject
 /**
  * หน้าพราง: แอปจดโน้ต/สิ่งที่ต้องทำธรรมดา ๆ
  * – แตะปุ่ม + = เพิ่มโน้ตตามปกติ
- * – แตะข้อความ "แตะ + เพื่อเพิ่มสิ่งที่ต้องทำ" รัว ๆ 4 ครั้ง = เข้าหน้ารหัสผ่านของตู้ (ไม่มีสั่น/ภาพบอกใบ้)
+ * – แตะข้อความ "Note spc" ด้านบนรัว ๆ 4 ครั้ง = เข้าหน้ารหัสผ่านของตู้ (ไม่มีสั่น/ภาพบอกใบ้)
  * โน้ตเก็บแยกจากตู้ (SharedPreferences ของแอป) ไม่เกี่ยวกับข้อมูลที่เข้ารหัส
  */
 object DecoyNotes {
@@ -136,7 +136,25 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Note spc", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg)
+                    Text(
+                        "Note spc",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NoteColors.Fg,
+                        modifier = Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            val now = SystemClock.elapsedRealtime()
+                            tapCount = if (now - lastTapMs <= DecoyNotes.REVEAL_WINDOW_MS) tapCount + 1 else 1
+                            lastTapMs = now
+                            if (tapCount >= DecoyNotes.REVEAL_TAPS) {
+                                tapCount = 0
+                                lastTapMs = 0L
+                                hold()
+                            }
+                        },
+                    )
                     val left = notes.count { !it.done }
                     Text(if (notes.isEmpty()) "ยังไม่มีรายการ" else "เหลือ $left จาก ${notes.size} รายการ",
                         fontSize = 13.sp, color = NoteColors.Muted)
@@ -155,25 +173,7 @@ fun DecoyScreen(onHold: () -> Unit, onLockNow: () -> Unit) {
             }
             if (notes.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "แตะ + เพื่อเพิ่มสิ่งที่ต้องทำ",
-                        color = NoteColors.Muted,
-                        modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                val now = SystemClock.elapsedRealtime()
-                                tapCount = if (now - lastTapMs <= DecoyNotes.REVEAL_WINDOW_MS) tapCount + 1 else 1
-                                lastTapMs = now
-                                if (tapCount >= DecoyNotes.REVEAL_TAPS) {
-                                    tapCount = 0
-                                    lastTapMs = 0L
-                                    hold()
-                                }
-                            }
-                            .padding(horizontal = 24.dp, vertical = 16.dp),
-                    )
+                    Text("แตะ + เพื่อเพิ่มสิ่งที่ต้องทำ", color = NoteColors.Muted)
                 }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),
