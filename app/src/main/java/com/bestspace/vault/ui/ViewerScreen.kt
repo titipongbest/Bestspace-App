@@ -175,40 +175,75 @@ fun ViewerScreen(model: VaultModel, v: ViewerState) {
 private fun ViewerBar(model: VaultModel, cur: Item, page: Int, total: Int, onPrev: () -> Unit, onNext: () -> Unit,
                       modifier: Modifier) {
     var menu by remember { mutableStateOf(false) }
+    var expandName by remember(cur.id) { mutableStateOf(false) }
     val ts = model.textSession
     val dirty = cur.text && ts != null && ts.dirty
     val isVideo = cur.kind == "video"
-    Row(modifier.fillMaxWidth().background(if (isVideo) Color.Transparent else Color(0x66000000))
-        .padding(start = if (isVideo) 12.dp else 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (!isVideo) {
-            IconButton(onClick = { model.closeViewer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = Color.White) }
-        }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text((if (dirty) "● " else "") + cur.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
-            Text("  •  ${Mime.humanSize(cur.size)}", color = Color.LightGray, fontSize = 12.sp, maxLines = 1)
-        }
-        if (!isVideo) {
-            if (cur.text) {
-                IconButton(onClick = onPrev, enabled = page > 0) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "ก่อนหน้า", tint = Color.White) }
-                IconButton(onClick = onNext, enabled = page < total - 1) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "ถัดไป", tint = Color.White) }
-                IconButton(onClick = { model.textSession?.let { model.saveText(it, quiet = false) } }, enabled = dirty) {
-                    Icon(Icons.Filled.Save, "บันทึก", tint = if (dirty) Palette.Accent else Color.Gray)
+    val canExpand = cur.kind == "image" || isVideo
+    val barBg = when {
+        canExpand && expandName -> Color(0xCC000000)
+        isVideo -> Color.Transparent
+        else -> Color(0x66000000)
+    }
+    Column(modifier.fillMaxWidth().background(barBg)) {
+        Row(Modifier.fillMaxWidth()
+            .padding(start = if (isVideo) 12.dp else 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (!isVideo) {
+                IconButton(onClick = { model.closeViewer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = Color.White) }
+            }
+            Row(
+                Modifier.weight(1f)
+                    .then(
+                        if (canExpand) Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { expandName = !expandName }
+                        else Modifier
+                    )
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!(canExpand && expandName)) {
+                    Text((if (dirty) "● " else "") + cur.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.Medium, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+                    Text("  •  ${Mime.humanSize(cur.size)}", color = Color.LightGray, fontSize = 12.sp, maxLines = 1)
                 }
             }
-            IconButton(onClick = { model.shareItems(listOf(cur.id)) }) { Icon(Icons.Filled.Share, "แชร์ .bsx", tint = Color.White) }
-            IconButton(onClick = { model.delete(listOf(cur.id)) }) { Icon(Icons.Filled.Delete, "ลบ", tint = Palette.Danger) }
+            if (!isVideo) {
+                if (cur.text) {
+                    IconButton(onClick = onPrev, enabled = page > 0) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "ก่อนหน้า", tint = Color.White) }
+                    IconButton(onClick = onNext, enabled = page < total - 1) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "ถัดไป", tint = Color.White) }
+                    IconButton(onClick = { model.textSession?.let { model.saveText(it, quiet = false) } }, enabled = dirty) {
+                        Icon(Icons.Filled.Save, "บันทึก", tint = if (dirty) Palette.Accent else Color.Gray)
+                    }
+                }
+                IconButton(onClick = { model.shareItems(listOf(cur.id)) }) { Icon(Icons.Filled.Share, "แชร์ .bsx", tint = Color.White) }
+                IconButton(onClick = { model.delete(listOf(cur.id)) }) { Icon(Icons.Filled.Delete, "ลบ", tint = Palette.Danger) }
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู", tint = Color.White) }
+                DropdownMenu(menu, { menu = false }) {
+                    MenuItem("⇡ ส่งออก (ถอดรหัส)…") { menu = false; model.exportItems(listOf(cur.id)) }
+                    MenuItem("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") { menu = false; model.openExternal(cur.id) }
+                    MenuItem("✏ เปลี่ยนชื่อ…") { menu = false; model.rename(cur.id) }
+                    MenuItem("📁 ย้ายไปโฟลเดอร์…") { menu = false; model.move(listOf(cur.id)) }
+                    MenuItem("ℹ ข้อมูลไฟล์") { menu = false; model.fileInfo(cur.id) }
+                    MenuItem("🗑 ลบ") { menu = false; model.delete(listOf(cur.id)) }
+                }
+            }
         }
-        Box {
-            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "เมนู", tint = Color.White) }
-            DropdownMenu(menu, { menu = false }) {
-                MenuItem("⇡ ส่งออก (ถอดรหัส)…") { menu = false; model.exportItems(listOf(cur.id)) }
-                MenuItem("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") { menu = false; model.openExternal(cur.id) }
-                MenuItem("✏ เปลี่ยนชื่อ…") { menu = false; model.rename(cur.id) }
-                MenuItem("📁 ย้ายไปโฟลเดอร์…") { menu = false; model.move(listOf(cur.id)) }
-                MenuItem("ℹ ข้อมูลไฟล์") { menu = false; model.fileInfo(cur.id) }
-                MenuItem("🗑 ลบ") { menu = false; model.delete(listOf(cur.id)) }
+        if (canExpand && expandName) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { expandName = false }
+                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp)
+            ) {
+                Text(cur.name, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text(Mime.humanSize(cur.size), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
             }
         }
     }
