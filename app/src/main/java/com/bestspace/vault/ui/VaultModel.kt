@@ -1865,6 +1865,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "\nรวมไฟล์ทั้งหมด $total ไฟล์ (รวมทุกอย่างในโฟลเดอร์ย่อย)\n\nลบออกจากตู้ถาวร? กู้คืนไม่ได้"
         } else "ลบ ${fsel.size} ไฟล์ออกจากตู้ถาวร?\nกู้คืนไม่ได้ (เขียนทับแล้วลบ)"
         if (!show(AskConfirm("ลบ", msg, "ลบ", danger = true))) return@flow
+        deleteNow(fsel, dsel)
+        after?.invoke()
+    }
+
+    private suspend fun deleteNow(fsel: List<String>, dsel: List<String>) {
         if (viewer != null) releasePlayer()
         val gone = task("กำลังลบ…") { rep -> vault.deleteMany(fsel, dsel) { rep.label(it) } }
         val all = gone.toSet() + dsel
@@ -1877,7 +1882,6 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             viewer = if (rest.isEmpty()) null else ViewerState(rest, i.coerceAtMost(rest.size - 1))
         }
         refresh()
-        after?.invoke()
     }
 
     // ================================================================== ส่งออก / แชร์ .bsx / นำเข้า .bsx / เปิดด้วยแอปอื่น
@@ -1964,8 +1968,31 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val extra = if (kept > 0) "\n($kept รูปลบข้อมูลแฝงไม่ได้ เช่น HEIC – ส่งออกแบบเดิม)" else ""
         if (cancelled) show(AskInfo("ยกเลิกการส่งออก", "ส่งออกเสร็จ $okCount จาก ${items.size} ไฟล์ (ไฟล์ที่เสร็จตรวจอ่านกลับแล้ว • ไฟล์ที่ค้างครึ่งทางถูกลบทิ้ง)" +
             (if (failed.isNotEmpty()) "\n\nไม่สำเร็จ ${failed.size} ไฟล์:\n" + failed.take(10).joinToString("\n") else "") + extra))
-        else if (failed.isEmpty()) notice = "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)" + extra.replace("\n", " ")
-        else show(AskInfo("ส่งออกไม่ครบ", "สำเร็จ $okCount จาก ${items.size} ไฟล์ (ไฟล์ที่สำเร็จตรวจอ่านกลับแล้วตรงทุกไบต์)\n\n" +
+        else if (failed.isEmpty()) {
+            if (okCount > 0) {
+                val dsel = ids.filter { Vault.isDir(it) }
+                val fsel = ids.filter { !Vault.isDir(it) }
+                val delTarget = if (dsel.isNotEmpty()) {
+                    "${dsel.size} โฟลเดอร์" + (if (fsel.isNotEmpty()) " และ ${fsel.size} ไฟล์" else "") + " (รวม $okCount ไฟล์)"
+                } else "$okCount ไฟล์"
+                val del = show(AskConfirm(
+                    "ส่งออกสำเร็จ",
+                    "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)$extra\n\nต้องการลบ $delTarget ออกจากตู้เลยไหม?\n(ลบถาวร กู้คืนไม่ได้)",
+                    yes = "ลบออกจากตู้",
+                    no = "เก็บไว้ในตู้",
+                    danger = true
+                ))
+                if (gen != lockGen || !vault.isUnlocked) return@flow
+                if (del) {
+                    deleteNow(fsel, dsel)
+                    notice = "ส่งออกสำเร็จและลบออกจากตู้แล้ว $okCount ไฟล์" + extra.replace("\n", " ")
+                } else {
+                    notice = "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)" + extra.replace("\n", " ")
+                }
+            } else {
+                notice = "ส่งออกสำเร็จ $okCount ไฟล์ (ตรวจอ่านกลับแล้วตรงทุกไบต์)" + extra.replace("\n", " ")
+            }
+        } else show(AskInfo("ส่งออกไม่ครบ", "สำเร็จ $okCount จาก ${items.size} ไฟล์ (ไฟล์ที่สำเร็จตรวจอ่านกลับแล้วตรงทุกไบต์)\n\n" +
             "ไม่สำเร็จ ${failed.size} ไฟล์ (ลบไฟล์ที่เขียนไม่ครบทิ้งแล้ว):\n" + failed.take(15).joinToString("\n") + extra))
     }
 
