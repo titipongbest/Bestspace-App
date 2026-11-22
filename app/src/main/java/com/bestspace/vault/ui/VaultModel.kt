@@ -850,7 +850,6 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "เปิดต่อ", "ยกเลิก", danger = true))
             if (!go) { vault.lock(); unlockMsg = "ยังไม่ได้เปิดตู้ – ล็อคตู้ที่เครื่องอื่นก่อน แล้วลองใหม่"; return@flow }
         }
-        val report = task("ตรวจไฟล์ขัดแย้งจากคลาวด์…") { try { vault.mergeConflicts() } catch (e: Exception) { null } }
         // ไฟล์ที่เข้ารหัสค้างจากงานนำเข้าที่ถูกขัดจังหวะครั้งก่อน (ยังไม่ได้ลงดัชนี) → เก็บกวาด
         val recovered = task("ตรวจงานที่ค้างจากครั้งก่อน…") { try { vault.recoverInterrupted() } catch (e: Exception) { 0 } }
         val st = lo.succeeded()
@@ -859,7 +858,6 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         vault.sessionTouch(true)
         enterMain()
         if (gen != lockGen || !vault.isUnlocked) return@flow
-        reportConflicts(report)
         if (vault.rollback != null) show(AskInfo("ตู้อาจถูกย้อนเวอร์ชัน",
             "ตู้นี้เก่ากว่าที่เครื่องนี้เคยเปิดครั้งล่าสุด – อาจถูกย้อนกลับเป็นเวอร์ชันเก่า (จากคลาวด์ / ซิงก์ทับ / กู้จากไฟล์สำรอง)\n\n" +
                 "ไฟล์ที่ลบไปแล้วอาจกลับมา หรือไฟล์ที่เพิ่มล่าสุดอาจหายไป\n\n" +
@@ -883,18 +881,6 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refreshNeedsKey()
         syncFolderView()
         refresh()
-    }
-
-    private suspend fun reportConflicts(r: ConflictReport?) {
-        if (r == null) return
-        val lines = ArrayList<String>()
-        if (r.gained > 0) lines.add("✓ รวมไฟล์ขัดแย้งจากคลาวด์ ${r.merged} ชุด – ได้รายการคืน ${r.gained} รายการ")
-        else if (r.merged > 0) lines.add("✓ ลบไฟล์ขัดแย้งจากคลาวด์ ${r.merged} ชุด (ไม่มีรายการตกหล่น)")
-        if (r.unmergeable.isNotEmpty()) lines.add("⚠ รวมไม่ได้ (เข้ารหัสด้วยรหัสผ่านอื่น – อาจเปลี่ยนรหัสจากอีกเครื่อง):\n   " + r.unmergeable.take(5).joinToString("\n   "))
-        if (r.vaultConflicts.isNotEmpty()) lines.add("⚠ พบ vault.json หลายฉบับ (เปลี่ยนรหัสพร้อมกันจาก 2 เครื่อง?):\n   " +
-            r.vaultConflicts.take(5).joinToString("\n   ") + "\n   ไม่ได้ลบให้ – ถ้าทุกอย่างปกติ ลบไฟล์เหล่านี้เองได้")
-        if (lines.any { it.startsWith("⚠") }) show(AskInfo("ไฟล์ขัดแย้งจากคลาวด์", lines.joinToString("\n\n")))
-        else if (lines.isNotEmpty()) notice = lines[0]
     }
 
     // ================================================================== ไฟล์กุญแจ
