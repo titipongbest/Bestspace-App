@@ -850,22 +850,27 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "เปิดต่อ", "ยกเลิก", danger = true))
             if (!go) { vault.lock(); unlockMsg = "ยังไม่ได้เปิดตู้ – ล็อคตู้ที่เครื่องอื่นก่อน แล้วลองใหม่"; return@flow }
         }
-        // ไฟล์ที่เข้ารหัสค้างจากงานนำเข้าที่ถูกขัดจังหวะครั้งก่อน (ยังไม่ได้ลงดัชนี) → เก็บกวาด
-        val recovered = task("ตรวจงานที่ค้างจากครั้งก่อน…") { try { vault.recoverInterrupted() } catch (e: Exception) { 0 } }
         val st = lo.succeeded()
         refreshWait()
         try { File(vault.root, ".nomedia").createNewFile() } catch (_: Exception) {}   // ตู้จากคอม: กันแอปแกลเลอรีสแกน
         vault.sessionTouch(true)
         enterMain()
         if (gen != lockGen || !vault.isUnlocked) return@flow
+        // ไฟล์ที่เข้ารหัสค้างจากงานนำเข้าที่ถูกขัดจังหวะครั้งก่อน (ยังไม่ได้ลงดัชนี) → เก็บกวาดแบบเงียบๆ ในพื้นหลัง
+        viewModelScope.launch(Dispatchers.IO) {
+            val recovered = try { if (gen == lockGen && vault.isUnlocked) vault.recoverInterrupted() else 0 } catch (_: Exception) { 0 }
+            if (recovered > 0) withContext(Dispatchers.Main.immediate) {
+                if (gen == lockGen && vault.isUnlocked) {
+                    notice = "เก็บกวาดไฟล์ที่นำเข้าค้างจากครั้งก่อน $recovered ไฟล์ (ต้นฉบับยังอยู่ – นำเข้าใหม่ได้)"
+                }
+            }
+        }
         if (vault.rollback != null) show(AskInfo("ตู้อาจถูกย้อนเวอร์ชัน",
             "ตู้นี้เก่ากว่าที่เครื่องนี้เคยเปิดครั้งล่าสุด – อาจถูกย้อนกลับเป็นเวอร์ชันเก่า (จากคลาวด์ / ซิงก์ทับ / กู้จากไฟล์สำรอง)\n\n" +
                 "ไฟล์ที่ลบไปแล้วอาจกลับมา หรือไฟล์ที่เพิ่มล่าสุดอาจหายไป\n\n" +
                 "ถ้าเพิ่งกู้จากไฟล์สำรองเอง ไม่ต้องกังวล • ถ้าไม่ใช่ ตรวจรายการไฟล์ และดูประวัติเวอร์ชันในคลาวด์"))
         val cleaned = cleanedOnStart.also { cleanedOnStart = 0 }
-        if (recovered > 0 || cleaned > 0) notice = listOfNotNull(
-            if (recovered > 0) "เก็บกวาดไฟล์ที่นำเข้าค้างจากครั้งก่อน $recovered ไฟล์ (ต้นฉบับยังอยู่ – นำเข้าใหม่ได้)" else null,
-            if (cleaned > 0) "ลบไฟล์ส่งออกที่เขียนไม่ครบจากครั้งก่อน $cleaned รายการ" else null).joinToString(" • ")
+        if (cleaned > 0) notice = "ลบไฟล์ส่งออกที่เขียนไม่ครบจากครั้งก่อน $cleaned รายการ"
         if (st.sinceOk > 0) {
             val whenS = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date((st.lastFail * 1000).toLong()))
             show(AskInfo("มีคนพยายามเปิดตู้", "ตั้งแต่เปิดตู้ครั้งก่อน มีการใส่รหัสผ่านผิด ${st.sinceOk} ครั้ง\nครั้งล่าสุด: $whenS\n\n" +
