@@ -408,6 +408,8 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     var tapCueSide by remember(player) { mutableIntStateOf(0) }
     var tapCueSec by remember(player) { mutableIntStateOf(0) }
     var tapCueSeq by remember(player) { mutableIntStateOf(0) }
+    var showPlayCue by remember(player) { mutableStateOf(false) }
+    var playCueIsPlay by remember(player) { mutableStateOf(true) }
     val z = remember(e.id) { ZoomState() }
     val isVideo = e.kind == "video"
 
@@ -458,6 +460,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
             delay(750)
             tapCueSide = 0
             tapCueSec = 0
+            showPlayCue = false
         }
     }
     LaunchedEffect(playing) { view.keepScreenOn = playing }
@@ -514,18 +517,30 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     onTap = onTap,
                     onZoom = onZoom,
                     onDoubleTap = { p, sz ->
-                        val left = p.x < sz.width / 2f
-                        val curPos = player.currentPosition.coerceAtLeast(0)
-                        val target = if (left) {
-                            (curPos - 5_000).coerceAtLeast(0)
+                        val third = sz.width / 3f
+                        if (p.x < third || p.x > third * 2f) {
+                            val left = p.x < third
+                            val curPos = player.currentPosition.coerceAtLeast(0)
+                            val target = if (left) {
+                                (curPos - 5_000).coerceAtLeast(0)
+                            } else {
+                                if (dur > 0) minOf(dur, curPos + 5_000) else curPos + 5_000
+                            }
+                            player.seekTo(target)
+                            pos = target
+                            showPlayCue = false
+                            val side = if (left) -1 else 1
+                            if (tapCueSide == side) tapCueSec += 5 else { tapCueSide = side; tapCueSec = 5 }
+                            tapCueSeq++
                         } else {
-                            if (dur > 0) minOf(dur, curPos + 5_000) else curPos + 5_000
+                            val willPlay = ended || !playing
+                            playPause()
+                            tapCueSide = 0
+                            tapCueSec = 0
+                            playCueIsPlay = willPlay
+                            showPlayCue = true
+                            tapCueSeq++
                         }
-                        player.seekTo(target)
-                        pos = target
-                        val side = if (left) -1 else 1
-                        if (tapCueSide == side) tapCueSec += 5 else { tapCueSide = side; tapCueSec = 5 }
-                        tapCueSeq++
                     },
                     onHorizontalScrubStart = {
                         if (dur > 0L) beginScrub(player.currentPosition.coerceAtLeast(0L), fromScreen = true)
@@ -556,7 +571,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 Text(e.name, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
             }
         }
-        // เอฟเฟกต์แตะสองครั้ง ย้อน/ข้าม 5 วินาที (ซ้าย/ขวา)
+        // เอฟเฟกต์แตะสองครั้ง ย้อน/ข้าม 5 วินาที (ซ้าย/ขวา) และเล่น/หยุด (ตรงกลาง)
         if (isVideo) {
             AnimatedVisibility(
                 visible = tapCueSide < 0,
@@ -592,6 +607,24 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                         Spacer(Modifier.height(4.dp))
                         Text("+${tapCueSec} วิ", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
+                }
+            }
+            AnimatedVisibility(
+                visible = showPlayCue && err == null && !screenScrub,
+                enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Box(
+                    Modifier.size(80.dp).clip(CircleShape).background(Color(0x66000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (playCueIsPlay) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp),
+                    )
                 }
             }
             // แถบเวลาตรงกลางขณะลากนิ้วซ้าย-ขวาบนหน้าจอ
