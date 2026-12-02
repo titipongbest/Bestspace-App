@@ -36,6 +36,19 @@ data class ConflictReport(
 /** ข้อมูลของ "คนอื่น" ที่กำลังเปิดตู้อยู่ */
 data class OtherSession(val sameDevice: Boolean, val ageSec: Double, val since: Double)
 
+/** สรุปข้อมูลของโฟลเดอร์ (รวมโฟลเดอร์ย่อยและไฟล์ทั้งหมดข้างใน) */
+data class FolderStats(
+    val name: String,
+    val created: Double,
+    val pinned: Boolean,
+    val totalFiles: Int,
+    val directFiles: Int,
+    val subDirs: Int,
+    val directDirs: Int,
+    val totalBytes: Long,
+    val byKind: Map<String, Int>,
+)
+
 /** ไฟล์กุญแจ bestspace.key – รูปแบบเดียวกับแอปคอม */
 object Keyfiles {
     const val MAGIC = "BESTSPACE-KEY-v1"
@@ -1005,6 +1018,46 @@ class Vault(val root: File, val keyDir: File?) {
             for (k in folders().keys) if (parentOf(k) == d && k !in out) stack.addLast(k)
         }
         return out
+    }
+
+    /** สรุปข้อมูลโฟลเดอร์ (จำนวนไฟล์/โฟลเดอร์ย่อย ขนาดรวม แยกตามชนิด) */
+    @Synchronized fun folderStats(did: String): FolderStats? {
+        if (master == null || index == null) return null
+        val dirs = folders()
+        val dm = dirs[did]?.asMap() ?: return null
+        val name = dm["name"].asStr() ?: "?"
+        val created = dm["created"].asDouble()
+        val pinned = dm["pinned"] == true
+
+        val kids = HashMap<String?, ArrayList<String>>()
+        for (d in dirs.keys) kids.getOrPut(parentOf(d)) { ArrayList() }.add(d)
+        val tree = HashSet<String>()
+        val stack = ArrayDeque<String>().apply { add(did) }
+        while (stack.isNotEmpty()) {
+            val d = stack.removeLast()
+            if (!tree.add(d)) continue
+            kids[d]?.forEach { if (it !in tree) stack.addLast(it) }
+        }
+        val subDirs = (tree.size - 1).coerceAtLeast(0)
+        val directDirs = kids[did]?.count { it != did } ?: 0
+
+        var totalFiles = 0
+        var directFiles = 0
+        var totalBytes = 0L
+        val byKind = LinkedHashMap<String, Int>()
+        for ((fid, ev) in files()) {
+            val parent = parentOf(fid)
+            if (parent !in tree) continue
+            val e = ev.asMap()
+            totalFiles++
+            if (parent == did) directFiles++
+            totalBytes += e["size"].asLong()
+            val fname = e["name"].asStr() ?: "file"
+            val fmime = e["mime"].asStr() ?: "application/octet-stream"
+            val k = Mime.kind(fname, fmime)
+            byKind[k] = (byKind[k] ?: 0) + 1
+        }
+        return FolderStats(name, created, pinned, totalFiles, directFiles, subDirs, directDirs, totalBytes, byKind)
     }
 
     /** ลบไฟล์ + โฟลเดอร์ (พร้อมทุกอย่างข้างใน) บันทึกดัชนีครั้งเดียว แล้วลบเนื้อไฟล์แบบเขียนทับ */

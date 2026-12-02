@@ -2308,6 +2308,32 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             "\n\nเข้ารหัส AES-256-GCM ด้วยคีย์เฉพาะไฟล์นี้"))
     }
 
+    fun folderInfo(did: String) = flow {
+        val data = withContext(Dispatchers.Default) {
+            synchronized(vault) {
+                if (!vault.isUnlocked) return@synchronized null
+                val st = vault.folderStats(did) ?: return@synchronized null
+                val loc = location(did)
+                val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US)
+                val createdLine = if (st.created > 0.0) "\nสร้างเมื่อ: ${fmt.format(Date((st.created * 1000).toLong()))}" else ""
+                val pinLine = if (st.pinned) "\nสถานะ: 📌 ปักหมุดไว้บนสุด" else ""
+                val kindNames = listOf("image" to "รูปภาพ", "video" to "วิดีโอ", "doc" to "เอกสาร", "other" to "อื่นๆ")
+                val breakdown = kindNames.mapNotNull { (k, label) ->
+                    val n = st.byKind[k] ?: 0
+                    if (n > 0) "$label $n" else null
+                }.joinToString(" • ")
+                val kindLine = if (breakdown.isNotEmpty()) "\nแยกตามชนิด: $breakdown" else ""
+                val nestedNote = if (st.subDirs > 0) " (ในโฟลเดอร์นี้โดยตรง ${st.directFiles} ไฟล์ • ${st.directDirs} โฟลเดอร์ย่อย)" else ""
+                "${st.name}\n\n" +
+                    "ขนาดรวม: ${Mime.humanSize(st.totalBytes)} (${st.totalBytes} ไบต์)\n" +
+                    "ภายใน: ${st.totalFiles} ไฟล์ • ${st.subDirs} โฟลเดอร์ย่อย$nestedNote" +
+                    "$kindLine\n" +
+                    "อยู่ที่: $loc$createdLine$pinLine"
+            }
+        } ?: return@flow
+        show(AskInfo("ข้อมูลโฟลเดอร์", data))
+    }
+
     fun securityInfo() = flow {
         val vault = if (fakeSession) newVault(vaultDir) else this@VaultModel.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
         val kfStatus = if (!vault.needsKeyfile()) "ไม่ได้ใช้"

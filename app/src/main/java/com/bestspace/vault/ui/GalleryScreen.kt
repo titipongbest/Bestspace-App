@@ -418,6 +418,11 @@ private fun MainBar(model: VaultModel) {
                             TextButton(onClick = { model.setCols(model.columns - 1) }, enabled = model.columns > 2) { Text("+") }
                         }
                         HorizontalDivider()
+                        val curDir = model.folder
+                        if (curDir != null && !l.searching) {
+                            MenuItem("ℹ ข้อมูลโฟลเดอร์นี้") { menu = false; model.folderInfo(curDir) }
+                            HorizontalDivider()
+                        }
                         MenuItem("💾 สำรองทั้งตู้ (ยังเข้ารหัส) ไปยังโฟลเดอร์…") { menu = false; model.backupVault() }
                         MenuItem("🔑 เปลี่ยนรหัสผ่านหลัก…") { menu = false; model.changePassword() }
                         if (!model.fakeSession) {
@@ -479,6 +484,9 @@ private fun SelectionBar(model: VaultModel) {
                         val allPinned = sel.all { id -> model.listing.items.firstOrNull { it.id == id }?.pinned == true }
                         DropdownMenuItem(text = { Text(if (allPinned) "📌 เลิกปักหมุด" else "📌 ปักหมุดไว้บนสุด") },
                             onClick = { menu = false; model.pinFolders(sel.toList(), !allPinned) })
+                    }
+                    if (one != null && Vault.isDir(one)) {
+                        DropdownMenuItem(text = { Text("ℹ ข้อมูลโฟลเดอร์") }, onClick = { menu = false; model.folderInfo(one) })
                     }
                     if (one != null && !Vault.isDir(one)) {
                         DropdownMenuItem(text = { Text("↗ เปิดด้วยแอปอื่น (ชั่วคราว)…") }, onClick = { menu = false; model.openExternal(one) })

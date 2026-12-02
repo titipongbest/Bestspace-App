@@ -439,5 +439,46 @@ class VaultTest {
         assertEquals(2 to 5, v.folderView(null))
         assertEquals(1 to 6, v.folderView(d2))
     }
+
+    @Test fun folderStatsCountsNestedItemsAndSizes() {
+        val dir = tmp()
+        val v = Vault(File(dir, ".bestspace"), null)
+        v.create("pass-1234", useKeyfile = false)
+        val rootDir = v.createFolder("Trips", null)
+        val sub1 = v.createFolder("Japan", rootDir)
+        val sub2 = v.createFolder("Tokyo", sub1)
+        val otherDir = v.createFolder("Other", null)
+
+        v.addBytes(ByteArray(100), "a.jpg", rootDir)
+        v.addBytes(ByteArray(250), "b.mp4", sub1)
+        v.addBytes(ByteArray(50), "notes.txt", sub2)
+        v.addBytes(ByteArray(999), "outside.jpg", otherDir)
+        v.setFoldersPinned(listOf(rootDir), true)
+
+        val st = v.folderStats(rootDir)!!
+        assertEquals("Trips", st.name)
+        assertTrue(st.created > 0.0)
+        assertTrue(st.pinned)
+        assertEquals(3, st.totalFiles)
+        assertEquals(1, st.directFiles)
+        assertEquals(2, st.subDirs)
+        assertEquals(1, st.directDirs)
+        assertEquals(400L, st.totalBytes)
+        assertEquals(1, st.byKind["image"])
+        assertEquals(1, st.byKind["video"])
+        assertEquals(1, st.byKind["doc"])
+
+        val leaf = v.folderStats(sub2)!!
+        assertEquals(1, leaf.totalFiles)
+        assertEquals(1, leaf.directFiles)
+        assertEquals(0, leaf.subDirs)
+        assertEquals(0, leaf.directDirs)
+        assertEquals(50L, leaf.totalBytes)
+        assertEquals(false, leaf.pinned)
+
+        assertNull(v.folderStats("dir-nonexistent"))
+        v.lock()
+        assertNull(v.folderStats(rootDir))
+    }
 }
 
