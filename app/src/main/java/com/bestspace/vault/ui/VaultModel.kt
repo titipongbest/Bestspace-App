@@ -202,6 +202,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var sort by mutableIntStateOf(0)
     var columns by mutableIntStateOf(3)
     var numpad by mutableStateOf(prefs.getBoolean("numpad", true))   // หน้าปลดล็อค: ปุ่มตัวเลขในแอป แทนคีย์บอร์ดของเครื่อง
+    var padAlign by mutableIntStateOf(prefs.getInt("pad_align", 0).coerceIn(-1, 1)) // ตำแหน่งแป้นตัวเลข: -1 ซ้าย, 0 กลาง, 1 ขวา
     var version by mutableIntStateOf(0)
     var thumbEpoch by mutableIntStateOf(0)       // เพิ่มเมื่อภาพย่อเปลี่ยน (ตั้งภาพปก / ล้างแคช)
     var fsLandscape by mutableStateOf(true)
@@ -1291,6 +1292,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
     fun setNumpadMode(on: Boolean) { numpad = on; prefs.edit().putBoolean("numpad", on).commit() }
+    fun setPadAlignMode(align: Int) { val v = align.coerceIn(-1, 1); padAlign = v; prefs.edit().putInt("pad_align", v).commit() }
     fun setCols(n: Int) {
         val c = n.coerceIn(2, 6)
         columns = c

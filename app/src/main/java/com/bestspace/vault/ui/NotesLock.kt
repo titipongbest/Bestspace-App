@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,12 +20,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bestspace.vault.core.Crypto
@@ -134,17 +136,24 @@ private fun rememberWaitSec(ctx: Context, key: Any): Long {
     return ((until - now + 999) / 1000).coerceAtLeast(0)
 }
 
-/** ปุ่มตัวเลขสไตล์แอปโน้ต – ไม่เปิดคีย์บอร์ดของเครื่อง */
+/** ปุ่มตัวเลขสไตล์แอปโน้ต – ไม่เปิดคีย์บอร์ดของเครื่อง ออกแบบให้อยู่โซนนิ้วโป้งด้านล่าง */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NotesPinPad(buf: PinBuffer, onInput: () -> Unit, onDone: () -> Unit, enabled: Boolean) {
+private fun NotesPinPad(buf: PinBuffer, onInput: () -> Unit, onDone: () -> Unit, enabled: Boolean, maxPadHeight: Dp = 360.dp) {
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { keyboard?.hide() }
     val view = LocalView.current
     val tap = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+    val tiny = maxPadHeight < 290.dp
+    val dotsH = if (tiny) 28.dp else 34.dp
+    val dotsGap = if (tiny) 10.dp else 18.dp
+    val rowGap = if (tiny) 7.dp else 10.dp
+    val colGap = if (tiny) 10.dp else 12.dp
+    val keyH = ((maxPadHeight - dotsH - dotsGap - rowGap * 3) / 4).coerceIn(42.dp, 64.dp)
+    val numSp = if (keyH < 50.dp) 22.sp else 26.sp
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         // จุดแสดงจำนวนหลักที่กดแล้ว (4 หลักตายตัว)
-        Row(Modifier.height(32.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Row(Modifier.height(dotsH), horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             repeat(PinLock.MAX_LEN) { i ->
                 val on = i < buf.length
@@ -153,31 +162,41 @@ private fun NotesPinPad(buf: PinBuffer, onInput: () -> Unit, onDone: () -> Unit,
                     .border(1.5.dp, if (on) NoteColors.Accent else NoteColors.Muted, CircleShape))
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(dotsGap))
         val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "✓")
-        keys.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                row.forEach { k ->
-                    val on = enabled && when (k) {
-                        "⌫" -> buf.length > 0
-                        "✓" -> buf.length >= PinLock.MIN_LEN
-                        else -> buf.length < PinLock.MAX_LEN
-                    }
-                    Box(Modifier.weight(1f).height(60.dp).shadow(1.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
-                        .background(if (k == "✓" && on) NoteColors.Accent else NoteColors.Card)
-                        .combinedClickable(enabled = on,
-                            onLongClick = { if (k == "⌫") { tap(); buf.clear(); onInput() } },
-                            onClick = {
-                                tap()
-                                when (k) {
-                                    "⌫" -> { buf.backspace(); onInput() }
-                                    "✓" -> onDone()
-                                    else -> { buf.append(k[0]); onInput() }
-                                }
-                            }),
-                        contentAlignment = Alignment.Center) {
-                        Text(k, fontSize = 24.sp,
-                            color = if (k == "✓" && on) NoteColors.OnAccent else if (on) NoteColors.Fg else NoteColors.Muted)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(rowGap)) {
+            keys.chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(colGap)) {
+                    row.forEach { k ->
+                        val isBack = k == "⌫"
+                        val isCheck = k == "✓"
+                        val on = enabled && when {
+                            isBack -> buf.length > 0
+                            isCheck -> buf.length >= PinLock.MIN_LEN
+                            else -> buf.length < PinLock.MAX_LEN
+                        }
+                        Box(Modifier.weight(1f).height(keyH).shadow(1.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
+                            .background(if (isCheck && on) NoteColors.Accent else NoteColors.Card)
+                            .combinedClickable(enabled = on,
+                                onLongClick = { if (isBack) { tap(); buf.clear(); onInput() } },
+                                onClick = {
+                                    tap()
+                                    when {
+                                        isBack -> { buf.backspace(); onInput() }
+                                        isCheck -> onDone()
+                                        else -> { buf.append(k[0]); onInput() }
+                                    }
+                                }),
+                            contentAlignment = Alignment.Center) {
+                            when {
+                                isBack -> Icon(Icons.AutoMirrored.Filled.Backspace, "ลบ",
+                                    tint = if (on) NoteColors.Fg else NoteColors.Muted, modifier = Modifier.size(24.dp))
+                                isCheck -> Icon(Icons.Filled.Check, "ยืนยัน",
+                                    tint = if (on) NoteColors.OnAccent else NoteColors.Muted, modifier = Modifier.size(26.dp))
+                                else -> Text(k, fontSize = numSp, fontWeight = FontWeight.Medium,
+                                    color = if (on) NoteColors.Fg else NoteColors.Muted)
+                            }
+                        }
                     }
                 }
             }
@@ -185,30 +204,33 @@ private fun NotesPinPad(buf: PinBuffer, onInput: () -> Unit, onDone: () -> Unit,
     }
 }
 
-/** หัว + ปุ่มตัวเลข ใช้ร่วมกันทั้งหน้าปลดล็อคและหน้าตั้งรหัส */
+/** หัว + ปุ่มตัวเลข ใช้ร่วมกันทั้งหน้าปลดล็อคและหน้าตั้งรหัส (ยึดแป้นไว้โซนนิ้วโป้งด้านล่าง) */
 @Composable
 private fun PinPage(
     title: String, sub: String, msg: String?, buf: PinBuffer, onInput: () -> Unit,
     onDone: () -> Unit, enabled: Boolean, onBack: (() -> Unit)? = null, bottom: @Composable () -> Unit = {},
 ) {
-    Column(Modifier.fillMaxSize().background(NoteColors.Bg).verticalScroll(rememberScrollState())
-        .padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.fillMaxWidth().height(56.dp)) {
+    Column(Modifier.fillMaxSize().background(NoteColors.Bg).padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().height(48.dp)) {
             if (onBack != null) IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = NoteColors.Fg)
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Icon(Icons.Filled.Lock, null, tint = NoteColors.Ink, modifier = Modifier.size(40.dp))
-        Spacer(Modifier.height(10.dp))
-        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg, textAlign = TextAlign.Center)
-        Text(sub, fontSize = 13.sp, color = NoteColors.Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
-        Text(msg ?: " ", fontSize = 13.sp, color = NoteColors.Danger, textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
-        NotesPinPad(buf, onInput, onDone, enabled)
+        Icon(Icons.Filled.Lock, null, tint = NoteColors.Ink, modifier = Modifier.size(36.dp))
         Spacer(Modifier.height(8.dp))
+        Text(title, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg, textAlign = TextAlign.Center)
+        Text(sub, fontSize = 13.sp, color = NoteColors.Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+            val padH = (maxHeight - 36.dp).coerceAtLeast(220.dp)
+            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(msg ?: " ", fontSize = 13.sp, color = NoteColors.Danger, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(bottom = 8.dp))
+                NotesPinPad(buf, onInput, onDone, enabled, maxPadHeight = padH)
+            }
+        }
         bottom()
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
     }
 }
 
