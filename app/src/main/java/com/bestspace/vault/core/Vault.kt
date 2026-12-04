@@ -107,7 +107,9 @@ object Keyfiles {
  *   index.enc    "BSI1" + nonce + AES-GCM(master, JSON ดัชนี)
  *   files/<id>.bsf  เนื้อไฟล์ เข้ารหัสทีละก้อน 1 MiB    files/<id>.bst  ภาพย่อ
  */
-class Vault(val root: File, val keyDir: File?) {
+class Vault(val store: VaultStore, val keyDir: File?) {
+    constructor(root: File, keyDir: File?) : this(FileVaultStore(root), keyDir)
+
     companion object {
         val FILE_MAGIC = "BSF1".toByteArray()
         val INDEX_MAGIC = "BSI1".toByteArray()
@@ -210,33 +212,43 @@ class Vault(val root: File, val keyDir: File?) {
             }
         }
 
+        /** ถอดรหัสไฟล์ .bsf ตั้งแต่ตำแหน่ง start ถึงท้ายไฟล์จาก RandomReadSource – ข้อมูลถูกแก้/ตัด = CorruptData */
+        fun decryptSource(key: ByteArray, src: RandomReadSource, start: Long, fid: ByteArray, write: (ByteArray) -> Unit) {
+            val end = src.length
+            if (end - start < 12) throw CorruptData("ไม่ใช่ไฟล์ BestSpace")
+            val hdr = ByteArray(12)
+            src.readFullyAt(start, hdr)
+            if (!hdr.copyOfRange(0, 4).contentEquals(FILE_MAGIC)) throw CorruptData("ไม่ใช่ไฟล์ BestSpace")
+            val prefix = hdr.copyOfRange(4, 12)
+            var pos = start + 12
+            var idx = 0
+            val lenBuf = ByteArray(4)
+            while (true) {
+                if (pos + 4 > end) throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย")
+                src.readFullyAt(pos, lenBuf)
+                pos += 4
+                val n = ((lenBuf[0].toInt() and 0xff) shl 24) or
+                    ((lenBuf[1].toInt() and 0xff) shl 16) or
+                    ((lenBuf[2].toInt() and 0xff) shl 8) or
+                    (lenBuf[3].toInt() and 0xff)
+                if (n < TAG || n > CHUNK + TAG) throw CorruptData("ไฟล์เสียหาย")
+                if (pos + n > end) throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย")
+                val ct = ByteArray(n)
+                src.readFullyAt(pos, ct)
+                pos += n
+                val final = pos == end
+                val pt = try { Crypto.gcmDecrypt(key, prefix + Crypto.be32(idx), ct, aadChunk(fid, idx, final)) }
+                catch (e: Crypto.BadTag) { throw CorruptData("ตรวจสอบความถูกต้องไม่ผ่าน (ไฟล์ถูกแก้ไขหรือเสียหาย)") }
+                write(pt)
+                Crypto.wipe(pt)
+                if (final) return
+                idx++
+            }
+        }
+
         /** ถอดรหัสไฟล์ .bsf ตั้งแต่ตำแหน่ง start ถึงท้ายไฟล์ (เหมือน decrypt_stream) – ข้อมูลถูกแก้/ตัด = CorruptData */
         fun decryptFile(key: ByteArray, f: File, start: Long, fid: ByteArray, write: (ByteArray) -> Unit) {
-            RandomAccessFile(f, "r").use { raf ->
-                val end = raf.length()
-                raf.seek(start)
-                val hdr = ByteArray(12)
-                if (end - start < 12) throw CorruptData("ไม่ใช่ไฟล์ BestSpace")
-                raf.readFully(hdr)
-                if (!hdr.copyOfRange(0, 4).contentEquals(FILE_MAGIC)) throw CorruptData("ไม่ใช่ไฟล์ BestSpace")
-                val prefix = hdr.copyOfRange(4, 12)
-                var idx = 0
-                while (true) {
-                    if (raf.filePointer + 4 > end) throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย")
-                    val n = raf.readInt()
-                    if (n < TAG || n > CHUNK + TAG) throw CorruptData("ไฟล์เสียหาย")
-                    if (raf.filePointer + n > end) throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย")
-                    val ct = ByteArray(n)
-                    raf.readFully(ct)
-                    val final = raf.filePointer == end
-                    val pt = try { Crypto.gcmDecrypt(key, prefix + Crypto.be32(idx), ct, aadChunk(fid, idx, final)) }
-                    catch (e: Crypto.BadTag) { throw CorruptData("ตรวจสอบความถูกต้องไม่ผ่าน (ไฟล์ถูกแก้ไขหรือเสียหาย)") }
-                    write(pt)
-                    Crypto.wipe(pt)
-                    if (final) return
-                    idx++
-                }
-            }
+            FileRandomReadSource(f).use { decryptSource(key, it, start, fid, write) }
         }
 
         private fun utf8(chars: CharArray): ByteArray {
@@ -361,10 +373,12 @@ class Vault(val root: File, val keyDir: File?) {
         }
     }
 
-    val filesDir = File(root, "files")
-    val metaFile = File(root, "vault.json")
-    val indexFile = File(root, "index.enc")
-    private val sessionFile = File(root, "session.lock")
+    val root: File get() = store.localRoot ?: File(store.id)
+    val localRoot: File? get() = store.localRoot
+    val isRemote: Boolean get() = store.isRemote
+    val filesDir: File get() = File(root, "files")
+    val metaFile: File get() = File(root, "vault.json")
+    val indexFile: File get() = File(root, "index.enc")
     private var master: ByteArray? = null
     var index: MutableMap<String, Any?>? = null
         private set
@@ -372,6 +386,8 @@ class Vault(val root: File, val keyDir: File?) {
     var externalMerges = 0
         private set
     var device: String? = null
+    /** โฟลเดอร์ชั่วคราวในเครื่อง (ใช้ตอนนำเข้า .bsx เมื่อตู้อยู่บนคลาวด์/SAF) */
+    var scratchDir: File? = null
     /** บันทึกงานที่ค้าง (แอปตั้งให้) – ถูกขัดจังหวะกลางการนำเข้า ครั้งหน้าเก็บกวาดให้ */
     var journal: Journal? = null
     /** ตรวจตู้ถูกย้อนเวอร์ชัน (แอปตั้งให้) • rollback = (รุ่นบนดิสก์, รุ่นที่เคยเห็น) หลังปลดล็อค */
@@ -382,22 +398,29 @@ class Vault(val root: File, val keyDir: File?) {
         private set
 
     val isUnlocked get() = master != null
-    fun exists() = metaFile.exists() || hasValidTmpMeta(root)
+    private fun hasValidTmpMeta(): Boolean {
+        if (!store.exists("vault.json.tmp")) return false
+        return try {
+            Json.obj(String(store.readBytes("vault.json.tmp"), Charsets.UTF_8)).containsKey("master")
+        } catch (_: Exception) { false }
+    }
+    fun exists() = store.exists("vault.json") || hasValidTmpMeta()
     fun meta(): MutableMap<String, Any?> {
         try {
-            val m = Json.obj(String(metaFile.readBytes(), Charsets.UTF_8))
+            val m = Json.obj(String(store.readBytes("vault.json"), Charsets.UTF_8))
             if (m.containsKey("master")) return m
             throw CorruptData("vault.json เสียหาย")
         } catch (e: Exception) {
             // เครื่องดับระหว่างเปลี่ยนรหัส (เขียนทับ/ลบ vault.json เดิมแล้ว แต่ยังไม่ได้ rename ไฟล์ใหม่) → กู้จาก .tmp
-            val tmp = File(root, "vault.json.tmp")
-            val m = try { if (tmp.isFile) Json.obj(String(tmp.readBytes(), Charsets.UTF_8)) else null } catch (_: Exception) { null }
-            if (m != null && m.containsKey("master")) {
-                if (!tmp.renameTo(metaFile)) {
-                    metaFile.delete()
-                    if (!tmp.renameTo(metaFile)) throw e
+            val tmpBytes = try { if (store.exists("vault.json.tmp")) store.readBytes("vault.json.tmp") else null } catch (_: Exception) { null }
+            val m = try { tmpBytes?.let { Json.obj(String(it, Charsets.UTF_8)) } } catch (_: Exception) { null }
+            if (m != null && m.containsKey("master") && tmpBytes != null) {
+                if (isRemote) {
+                    store.writeAtomic("vault.json", tmpBytes)
+                    try { store.delete("vault.json.tmp", secure = false) } catch (_: Exception) {}
+                } else if (!store.rename("vault.json.tmp", "vault.json")) {
+                    throw e
                 }
-                fsyncDir(root)
                 return m
             }
             throw e
@@ -462,16 +485,15 @@ class Vault(val root: File, val keyDir: File?) {
             "master" to linkedMapOf("nonce" to Crypto.b64(nonce), "ct" to Crypto.b64(ct)))
         if (secret != null) meta["keyfile"] = linkedMapOf("fp" to Keyfiles.fp(secret))
         val data = Json.write(meta).toByteArray(Charsets.UTF_8)
-        if (secureReplace) replaceSecure(metaFile, data) else atomicWrite(metaFile, data)
+        store.writeAtomic("vault.json", data, secureReplace = secureReplace)
     }
 
     // ------------------------------------------------------------------ สร้าง / ปลดล็อค / ล็อค
     /** สร้างตู้ใหม่ คืนไฟล์กุญแจถ้าเพิ่งสร้างใหม่ (ต้องให้ผู้ใช้สำรองทันที) */
     fun create(password: CharArray, useKeyfile: Boolean, progress: ((Float) -> Unit)? = null): File? {
         if (exists()) throw VaultException("มีตู้อยู่แล้ว")
-        root.mkdirs(); filesDir.mkdirs()
-        if (!filesDir.isDirectory) throw VaultException("สร้างโฟลเดอร์ตู้ไม่ได้: ${root.path}")
-        try { File(root, ".nomedia").createNewFile() } catch (_: Exception) {}   // ไม่ให้แอปแกลเลอรีสแกน
+        store.ensureDirs()
+        store.touchNoMedia()
         var secret: ByteArray? = null
         var newKey: File? = null
         val m = Crypto.random(32)
@@ -589,18 +611,18 @@ class Vault(val root: File, val keyDir: File?) {
                     e["wkey"] = wrapKey(newMaster!!, fid, k)
                     Crypto.wipe(k)
                 }
-                val nxt = File(root, "index.enc.next")
                 val sealed = sealIndex(idx, newMaster!!)
-                atomicWrite(nxt, sealed)
+                store.writeAtomic("index.enc.next", sealed)
                 // vault.json เดิม (master เก่าห่อด้วยรหัสเก่า) ถูกเขียนทับก่อนแทนที่ – กันกู้จากพื้นที่ว่างของดิสก์
                 writeMeta(new, newMaster!!, secret, { p -> progress?.invoke(0.5f + p / 2) }, secureReplace = true)
-                // index.enc เดิม (คีย์ไฟล์ห่อด้วย master เก่า) เขียนทับก่อน rename – ถ้าดับตรงนี้ เปิดใหม่จะกู้จาก .next ได้
-                overwriteInPlace(indexFile)
-                if (!nxt.renameTo(indexFile)) {
-                    indexFile.delete()
-                    if (!nxt.renameTo(indexFile)) throw VaultException("บันทึก index.enc ไม่สำเร็จ")
+                if (isRemote) {
+                    store.writeAtomic("index.enc", sealed)
+                    try { store.delete("index.enc.next", secure = false) } catch (_: Exception) {}
+                } else {
+                    // index.enc เดิม (คีย์ไฟล์ห่อด้วย master เก่า) เขียนทับก่อน rename – ถ้าดับตรงนี้ เปิดใหม่จะกู้จาก .next ได้
+                    overwriteInPlace(indexFile)
+                    if (!store.rename("index.enc.next", "index.enc")) throw VaultException("บันทึก index.enc ไม่สำเร็จ")
                 }
-                fsyncDir(root)
                 diskSig = sig(sealed)
                 if (master != null) {
                     Crypto.wipe(master)
@@ -671,17 +693,21 @@ class Vault(val root: File, val keyDir: File?) {
     private fun sig(b: ByteArray) = Crypto.hex(Crypto.sha256(b))
 
     private fun loadIndex() {
-        val nxt = File(root, "index.enc.next")
         diskSig = null
         try {
-            val raw = indexFile.readBytes()
+            val raw = store.readBytes("index.enc")
             index = openIndex(raw); diskSig = sig(raw)
-            if (nxt.exists()) nxt.delete()            // เปลี่ยนรหัสค้างก่อนเขียน vault.json → ทิ้ง
+            if (store.exists("index.enc.next")) store.delete("index.enc.next", secure = false) // เปลี่ยนรหัสค้างก่อนเขียน vault.json → ทิ้ง
         } catch (e: CorruptData) {
-            if (!nxt.exists()) throw e
-            val raw = nxt.readBytes()
+            if (!store.exists("index.enc.next")) throw e
+            val raw = store.readBytes("index.enc.next")
             index = openIndex(raw)                    // ไฟดับหลังเขียน vault.json → กู้ต่อ
-            if (!nxt.renameTo(indexFile)) { indexFile.delete(); nxt.renameTo(indexFile) }
+            if (isRemote) {
+                store.writeAtomic("index.enc", raw)
+                try { store.delete("index.enc.next", secure = false) } catch (_: Exception) {}
+            } else {
+                store.rename("index.enc.next", "index.enc")
+            }
             diskSig = sig(raw)
         }
         if (index!!["folders"] == null) index!!["folders"] = linkedMapOf<String, Any?>()
@@ -694,8 +720,8 @@ class Vault(val root: File, val keyDir: File?) {
     /** ถ้าที่อื่นบันทึก index.enc ไว้ (เครื่องอื่นผ่านคลาวด์/Syncthing) → รวมเข้ามา คืนจำนวนรายการที่ได้เพิ่ม */
     @Synchronized fun syncFromDisk(): Int {
         need()
-        if (!indexFile.exists()) return 0
-        var cur = indexFile.readBytes()
+        if (!store.exists("index.enc")) return 0
+        var cur = store.readBytes("index.enc")
         if (diskSig == null || sig(cur) == diskSig) return 0
         val other = try {
             openIndex(cur)
@@ -704,7 +730,7 @@ class Vault(val root: File, val keyDir: File?) {
         } catch (e: CorruptData) {
             // คลาวด์/ซิงก์อาจกำลังเขียนไฟล์อยู่ → รอสักครู่แล้วอ่านซ้ำอีก 1 ครั้ง
             try { Thread.sleep(150) } catch (_: InterruptedException) {}
-            cur = indexFile.readBytes()
+            cur = store.readBytes("index.enc")
             try { openIndex(cur) } catch (_: BadKeyTag) { throw RemoteRekey() }
         }
         val (merged, gained) = mergeIndex(index!!, other)
@@ -719,7 +745,7 @@ class Vault(val root: File, val keyDir: File?) {
         if (idx["vid"] !is String) idx["vid"] = Crypto.hex(Crypto.random(16))
         idx["gen"] = GenStore.genOf(idx) + 1
         val data = sealIndex(idx, m)
-        atomicWrite(indexFile, data)
+        store.writeAtomic("index.enc", data)
         diskSig = sig(data)
         indexRevision++
         noteGen(false)
@@ -747,34 +773,36 @@ class Vault(val root: File, val keyDir: File?) {
         need()
         val rep = ConflictReport()
         var changed = false
-        val toDelete = ArrayList<File>()
+        val toDelete = ArrayList<String>()
         val prevIndex = index
         var working = index!!
-        val names = root.list()?.sorted() ?: return rep
-        for (name in names) {
+        val entries = store.list("").sortedBy { it.name }
+        for (entry in entries) {
+            if (entry.isDir) continue
+            val name = entry.name
             val kind = conflictKind(name) ?: continue
-            val p = File(root, name)
-            if (!p.isFile) continue
             when (kind) {
                 "index" -> {
-                    val other = try { openIndex(p.readBytes()) } catch (e: Exception) { rep.unmergeable.add(name); null }
+                    val other = try { openIndex(store.readBytes(name)) } catch (e: Exception) { rep.unmergeable.add(name); null }
                         ?: continue
                     val (merged, g) = mergeIndex(working, other)
                     working = merged
                     rep.merged++; rep.gained += g; changed = true
-                    toDelete.add(p)
+                    toDelete.add(name)
                 }
                 "vault" -> rep.vaultConflicts.add(name)        // ไม่ลบเอง – อาจเป็นรหัสผ่านใหม่จากอีกเครื่อง
-                else -> { toDelete.add(p); rep.cleaned++ }
+                else -> { toDelete.add(name); rep.cleaned++ }
             }
         }
         // ไฟล์ซ้ำในโฟลเดอร์ files (เช่น 'abc… (1).bst') – ลบเฉพาะที่มีตัวจริงอยู่แล้ว
-        filesDir.listFiles()?.forEach { p ->
-            if (p.isFile && !CANON_BLOB.matches(p.name) && !p.name.endsWith(".tmp")) {
+        val fileEntries = store.list("files")
+        val existingFiles = fileEntries.filter { !it.isDir }.map { it.name }.toHashSet()
+        for (p in fileEntries) {
+            if (!p.isDir && !CANON_BLOB.matches(p.name) && !p.name.endsWith(".tmp")) {
                 val m = Regex("^([0-9a-f]{32})").find(p.name)
                 val ext = "." + p.name.substringAfterLast('.', "").lowercase()
-                if (m != null && (ext == ".bsf" || ext == ".bst") && File(filesDir, m.groupValues[1] + ext).exists()) {
-                    toDelete.add(p); rep.cleaned++
+                if (m != null && (ext == ".bsf" || ext == ".bst") && (m.groupValues[1] + ext) in existingFiles) {
+                    toDelete.add("files/${p.name}"); rep.cleaned++
                 }
             }
         }
@@ -783,13 +811,14 @@ class Vault(val root: File, val keyDir: File?) {
             try { saveIndex() } catch (e: Exception) { index = prevIndex; throw e }
         }
         // ลบไฟล์ขัดแย้งหลังจาก saveIndex() สำเร็จแล้วเท่านั้น – กันข้อมูลสูญหายหาก saveIndex() ล้มเหลว
-        for (p in toDelete) secureDelete(p)
+        for (rel in toDelete) store.delete(rel, secure = true)
         return rep
     }
 
     // ------------------------------------------------------------------ ป้าย "กำลังเปิดอยู่" (session.lock)
     fun sessionOther(): OtherSession? {
-        val d = try { Json.obj(String(sessionFile.readBytes(), Charsets.UTF_8)) } catch (e: Exception) { return null }
+        if (isRemote) return null
+        val d = try { Json.obj(String(store.readBytes("session.lock"), Charsets.UTF_8)) } catch (e: Exception) { return null }
         val age = now() - d["beat"].asDouble()
         if (age > SESSION_STALE || age < -SESSION_STALE) return null
         val sameDev = d["device"] == device
@@ -800,24 +829,26 @@ class Vault(val root: File, val keyDir: File?) {
 
     /** เขียน/อัปเดตป้าย (เรียกตอนเปิดตู้ และทุก ~1 นาที) */
     fun sessionTouch(first: Boolean = false) {
+        if (isRemote) return
         val now = now()
         var since = now
         if (!first) {
             try {
-                val d = Json.obj(String(sessionFile.readBytes(), Charsets.UTF_8))
+                val d = Json.obj(String(store.readBytes("session.lock"), Charsets.UTF_8))
                 if (d["device"] == device && d["pid"].asLong() == PROCESS_TAG) since = d["since"].asDouble().takeIf { it > 0 } ?: now
             } catch (_: Exception) {}
         }
         try {
-            atomicWrite(sessionFile, Json.write(linkedMapOf("device" to device, "pid" to PROCESS_TAG,
+            store.writeAtomic("session.lock", Json.write(linkedMapOf("device" to device, "pid" to PROCESS_TAG,
                 "since" to since, "beat" to now)).toByteArray())
         } catch (_: Exception) {}
     }
 
     fun sessionRelease() {
+        if (isRemote) return
         try {
-            val d = Json.obj(String(sessionFile.readBytes(), Charsets.UTF_8))
-            if (d["device"] == device && d["pid"].asLong() == PROCESS_TAG) sessionFile.delete()
+            val d = Json.obj(String(store.readBytes("session.lock"), Charsets.UTF_8))
+            if (d["device"] == device && d["pid"].asLong() == PROCESS_TAG) store.delete("session.lock", secure = false)
         } catch (_: Exception) {}
     }
 
@@ -1083,17 +1114,20 @@ class Vault(val root: File, val keyDir: File?) {
         }
         for ((i, fid) in gone.withIndex()) {
             progress?.invoke("ลบ ${i + 1}/${gone.size}")
-            secureDelete(blob(fid)); secureDelete(thumbFile(fid))
+            store.delete(blobRel(fid), secure = true)
+            store.delete(thumbRel(fid), secure = true)
         }
         return gone
     }
 
+    private fun blobRel(fid: String) = "files/$fid.bsf"
+    private fun thumbRel(fid: String) = "files/$fid.bst"
     fun blob(fid: String) = File(filesDir, "$fid.bsf")
     fun thumbFile(fid: String) = File(filesDir, "$fid.bst")
 
     // ------------------------------------------------------------------ งานค้างจากครั้งก่อน (ถูกขัดจังหวะ)
     private fun jrAdd(fid: String): String? = try {
-        journal?.add(linkedMapOf("k" to "vfid", "vault" to (try { root.canonicalPath } catch (_: Exception) { root.absolutePath }), "fid" to fid))
+        journal?.add(linkedMapOf("k" to "vfid", "vault" to store.id, "fid" to fid))
     } catch (_: Exception) { null }
 
     private fun jrDone(tok: String?) { try { journal?.remove(tok) } catch (_: Exception) {} }
@@ -1105,22 +1139,24 @@ class Vault(val root: File, val keyDir: File?) {
         var n = 0
         val j = journal
         if (j != null) {
-            val me = try { root.canonicalPath } catch (_: Exception) { root.absolutePath }
+            val me = store.id
             for ((tok, e) in j.entries()) {
                 if (e["k"] != "vfid" || e["vault"] != me || Journal.isLive(tok)) continue
                 val fid = e["fid"]?.toString() ?: ""
                 val known = synchronized(this) { files().containsKey(fid) }
                 if (Regex("[0-9a-f]{32}").matches(fid) && !known) {
-                    for (f in listOf(blob(fid), thumbFile(fid), File(filesDir, "$fid.tmp"), File(filesDir, "$fid.in.tmp")))
-                        if (f.exists()) { secureDelete(f); n++ }
+                    for (rel in listOf(blobRel(fid), thumbRel(fid), "files/$fid.bsf.tmp", "files/$fid.tmp", "files/$fid.in.tmp"))
+                        if (store.exists(rel)) { store.delete(rel, secure = true); n++ }
                 }
                 j.remove(tok)
             }
         }
         // .tmp ที่ค้างนานแล้ว (ไม่มีใครเขียนต่อ) – ข้อมูลเข้ารหัสครึ่งๆ กลางๆ
         val cutoff = System.currentTimeMillis() - 3600_000L
-        filesDir.listFiles()?.forEach { f ->
-            if (f.isFile && f.name.endsWith(".tmp") && f.lastModified() in 1 until cutoff) { secureDelete(f); n++ }
+        for (f in store.list("files")) {
+            if (!f.isDir && f.name.endsWith(".tmp") && f.lastModified in 1 until cutoff) {
+                store.delete("files/${f.name}", secure = true); n++
+            }
         }
         return n
     }
@@ -1131,25 +1167,17 @@ class Vault(val root: File, val keyDir: File?) {
         need()
         val fid = Crypto.hex(fidB)
         val fkey = Crypto.random(32)
-        filesDir.mkdirs()
-        val tmp = File(filesDir, "$fid.tmp")
+        store.ensureDirs()
         try {
-            val size = FileOutputStream(tmp).use { out ->
-                val bo = java.io.BufferedOutputStream(out, 1 shl 16)
-                val n = encryptStream(fkey, input, bo, fidB, total, progress)
-                bo.flush(); out.fd.sync()
-                n
+            val size = store.writeStream(blobRel(fid)) { out ->
+                encryptStream(fkey, input, out, fidB, total, progress)
             }
-            if (!tmp.renameTo(blob(fid))) throw VaultException("บันทึกไฟล์ไม่สำเร็จ")
-            fsyncDir(filesDir)
             val m: ByteArray
             synchronized(this) { m = need().copyOf() }
             val wk = try { wrapKey(m, fid, fkey) } finally { Crypto.wipe(m) }
             val entry = linkedMapOf<String, Any?>("name" to name, "size" to size,
                 "mime" to Mime.guess(name, mimeHint), "added" to now(), "wkey" to wk, "folder" to folder)
             return fid to entry
-        } catch (e: Exception) {
-            tmp.delete(); throw e
         } finally {
             Crypto.wipe(fkey)
         }
@@ -1194,13 +1222,13 @@ class Vault(val root: File, val keyDir: File?) {
                 try { saveIndex() } catch (e: Exception) { for (p in batch) fs.remove(p.fid); throw e }
             }
         } catch (e: Exception) {
-            for (p in batch) secureDelete(blob(p.fid))
+            for (p in batch) store.delete(blobRel(p.fid), secure = true)
             throw e
         } finally { for (p in batch) jrDone(p.tok) }
     }
 
     /** ทิ้งไฟล์ที่เข้ารหัสไว้แต่ยังไม่ลงดัชนี (เช่น ยกเลิกงาน) */
-    fun discardPending(p: Pending) { secureDelete(blob(p.fid)); jrDone(p.tok) }
+    fun discardPending(p: Pending) { store.delete(blobRel(p.fid), secure = true); jrDone(p.tok) }
 
     /** เข้ารหัสจาก InputStream (ไม่รู้ขนาดล่วงหน้าก็ได้) → id ของไฟล์ใหม่ */
     fun addFile(input: InputStream, name: String, mime: String?, folder: String?, total: Long = 0,
@@ -1217,7 +1245,7 @@ class Vault(val root: File, val keyDir: File?) {
         try {
             val (fid, entry) = encryptNew(data.inputStream(), cleanName(name), folder, data.size.toLong(), null, null, fidB)
             if (entry["mime"] == "application/octet-stream" && name.lowercase().endsWith(".txt")) entry["mime"] = "text/plain"
-            try { commitNew(fid, entry) } catch (e: Exception) { secureDelete(blob(fid)); throw e }
+            try { commitNew(fid, entry) } catch (e: Exception) { store.delete(blobRel(fid), secure = true); throw e }
             return fid
         } finally { jrDone(tok) }
     }
@@ -1246,7 +1274,8 @@ class Vault(val root: File, val keyDir: File?) {
             tomb[fid] = System.currentTimeMillis() / 1000
             try { saveIndex() } finally { jrDone(tok) }
         }
-        secureDelete(blob(fid)); secureDelete(thumbFile(fid))
+        store.delete(blobRel(fid), secure = true)
+        store.delete(thumbRel(fid), secure = true)
         return nid
     }
 
@@ -1278,7 +1307,7 @@ class Vault(val root: File, val keyDir: File?) {
     fun openReader(fid: String): DecryptedReader {
         val e = entry(fid)
         val k = fileKey(fid)
-        try { return DecryptedReader(blob(fid), k, Crypto.unhex(fid), e["size"].asLong()) } finally { Crypto.wipe(k) }
+        try { return DecryptedReader(store.openRandomRead(blobRel(fid)), k, Crypto.unhex(fid), e["size"].asLong()) } finally { Crypto.wipe(k) }
     }
 
     /** ถอดรหัสลง OutputStream (ตรวจความถูกต้องทุกก้อน) */
@@ -1287,7 +1316,9 @@ class Vault(val root: File, val keyDir: File?) {
         val k = fileKey(fid)
         var done = 0L
         try {
-            decryptFile(k, blob(fid), 0, Crypto.unhex(fid)) { b -> out.write(b); done += b.size; progress?.invoke(done) }
+            store.openRandomRead(blobRel(fid)).use { src ->
+                decryptSource(k, src, 0, Crypto.unhex(fid)) { b -> out.write(b); done += b.size; progress?.invoke(done) }
+            }
         } finally { Crypto.wipe(k) }
     }
 
@@ -1327,9 +1358,9 @@ class Vault(val root: File, val keyDir: File?) {
     // ------------------------------------------------------------------ ภาพย่อ (.bst)
     fun readThumb(fid: String): ByteArray? {
         entry(fid)
-        val f = thumbFile(fid)
-        if (!f.exists()) return null
-        val raw = f.readBytes()
+        val rel = thumbRel(fid)
+        if (!store.exists(rel)) return null
+        val raw = try { store.readBytes(rel) } catch (_: Exception) { return null }
         if (raw.size < 32 || !raw.copyOfRange(0, 4).contentEquals(THUMB_MAGIC)) return null
         val k = fileKey(fid)
         return try { Crypto.gcmDecrypt(k, raw.copyOfRange(4, 16), raw.copyOfRange(16, raw.size), THUMB_MAGIC + Crypto.unhex(fid)) }
@@ -1340,9 +1371,10 @@ class Vault(val root: File, val keyDir: File?) {
         val k = fileKey(fid)
         val nonce = Crypto.random(12)
         val ct = try { Crypto.gcmEncrypt(k, nonce, jpeg, THUMB_MAGIC + Crypto.unhex(fid)) } finally { Crypto.wipe(k) }
-        atomicWrite(thumbFile(fid), THUMB_MAGIC + nonce + ct)
+        val rel = thumbRel(fid)
+        store.writeAtomic(rel, THUMB_MAGIC + nonce + ct)
         val still = synchronized(this) { index?.let { files().containsKey(fid) } ?: false }
-        if (!still) secureDelete(thumbFile(fid))                   // ถูกลบระหว่างสร้าง
+        if (!still) store.delete(rel, secure = true)               // ถูกลบระหว่างสร้าง
     }
 
     // ------------------------------------------------------------------ แชร์ (.bsx): ไฟล์เข้ารหัสเดี่ยว ใช้รหัสแชร์แยก
@@ -1367,7 +1399,7 @@ class Vault(val root: File, val keyDir: File?) {
         try {
             out.write(shareHeader(Crypto.unhex(fid), fkey,
                 linkedMapOf("name" to e["name"], "size" to e["size"], "mime" to e["mime"]), password))
-            FileInputStream(blob(fid)).use { it.copyTo(out, 64 * 1024) }
+            store.openInput(blobRel(fid)).use { it.copyTo(out, 64 * 1024) }
         } finally { Crypto.wipe(fkey) }
     }
 
@@ -1422,11 +1454,13 @@ class Vault(val root: File, val keyDir: File?) {
                 Json.obj(String(Crypto.gcmDecrypt(fkey, Crypto.unb64(m["nonce"].asStr() ?: ""), Crypto.unb64(m["ct"].asStr() ?: ""),
                     SHARE_MAGIC + "meta".toByteArray() + srcB), Charsets.UTF_8))
             } catch (e: Crypto.BadTag) { throw CorruptData("$displayName เสียหาย") }
-            filesDir.mkdirs()
+            store.ensureDirs()
             val nidB = newId()
             val nid = Crypto.hex(nidB)
             val tok = jrAdd(nid)                        // ถูกขัดจังหวะ → ครั้งหน้าลบทั้งไฟล์คัดลอกและไฟล์ที่เข้ารหัสค้าง
-            val tmp = File(filesDir, "$nid.in.tmp")
+            val tmpDir = if (isRemote) (scratchDir ?: throw VaultException("ไม่มีพื้นที่ชั่วคราวสำหรับนำเข้า .bsx")) else filesDir
+            tmpDir.mkdirs()
+            val tmp = File(tmpDir, "$nid.in.tmp")
             try {
                 var real = 0L
                 FileOutputStream(tmp).use { o -> input.copyTo(o, CHUNK); o.fd.sync() }
@@ -1440,8 +1474,8 @@ class Vault(val root: File, val keyDir: File?) {
                 commitPending(listOf(Pending(fid, entry, tok)))
                 return fid
             } catch (e: Exception) {
-                secureDelete(blob(nid)); jrDone(tok); throw e
-            } finally { tmp.delete() }
+                store.delete(blobRel(nid), secure = true); jrDone(tok); throw e
+            } finally { secureDelete(tmp) }
         } finally { Crypto.wipe(fkey) }
     }
 
@@ -1466,12 +1500,12 @@ class Vault(val root: File, val keyDir: File?) {
         if (!fd.mkdirs()) throw VaultException("สร้างโฟลเดอร์สำรองไม่ได้: ${target.path}")
         val tok = try { journal?.add(linkedMapOf("k" to "outdir", "p" to tmp.absolutePath)) } catch (_: Exception) { null }
         try {
-            fun copyVerified(src: ByteArray?, from: File?, to: File) {
+            fun copyVerified(src: ByteArray?, openSrc: (() -> InputStream)?, to: File) {
                 val h = java.security.MessageDigest.getInstance("SHA-256")
                 var n = 0L
                 FileOutputStream(to).use { o ->
                     if (src != null) { o.write(src); h.update(src); n = src.size.toLong() }
-                    else FileInputStream(from!!).use { i ->
+                    else openSrc!!().use { i ->
                         val buf = ByteArray(1 shl 16)
                         while (true) { val r = i.read(buf); if (r < 0) break; o.write(buf, 0, r); h.update(buf, 0, r); n += r }
                     }
@@ -1486,12 +1520,12 @@ class Vault(val root: File, val keyDir: File?) {
                 if (m != n || !java.security.MessageDigest.isEqual(h.digest(), back.digest()))
                     throw java.io.IOException("ไฟล์สำรอง ${to.name} ไม่ตรงกับต้นฉบับ")
             }
-            copyVerified(null, metaFile, File(tmp, "vault.json"))
-            copyVerified(synchronized(this) { indexFile.readBytes() }, null, File(tmp, "index.enc"))
-            val list = filesDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".bsf") || it.name.endsWith(".bst")) } ?: emptyList()
+            copyVerified(null, { store.openInput("vault.json") }, File(tmp, "vault.json"))
+            copyVerified(synchronized(this) { store.readBytes("index.enc") }, null, File(tmp, "index.enc"))
+            val list = store.list("files").filter { !it.isDir && (it.name.endsWith(".bsf") || it.name.endsWith(".bst")) }
             for ((i, f) in list.withIndex()) {
                 progress?.invoke("สำรอง ${i + 1}/${list.size}")
-                copyVerified(null, f, File(fd, f.name))
+                copyVerified(null, { store.openInput("files/${f.name}") }, File(fd, f.name))
             }
             fsyncDir(fd)
             if (!tmp.renameTo(target)) throw VaultException("ตั้งชื่อโฟลเดอร์สำรองไม่สำเร็จ")
@@ -1506,8 +1540,9 @@ class Vault(val root: File, val keyDir: File?) {
 }
 
 /** อ่านไฟล์ในตู้แบบสุ่มตำแหน่งได้ ถอดรหัสทีละก้อนในหน่วยความจำ (ใช้กับรูป/วิดีโอ – ไม่ทิ้งไฟล์ถอดรหัส) */
-class DecryptedReader(file: File, key: ByteArray, private val fid: ByteArray, val size: Long) : AutoCloseable {
-    private val raf = RandomAccessFile(file, "r")
+class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private val fid: ByteArray, val size: Long) : AutoCloseable {
+    constructor(file: File, key: ByteArray, fid: ByteArray, size: Long) : this(FileRandomReadSource(file), key, fid, size)
+
     private val key = key.copyOf()
     private val prefix: ByteArray
     private val nChunks: Long = maxOf(1L, (size + Vault.CHUNK - 1) / Vault.CHUNK)
@@ -1518,8 +1553,8 @@ class DecryptedReader(file: File, key: ByteArray, private val fid: ByteArray, va
 
     init {
         val hdr = ByteArray(12)
-        try { raf.readFully(hdr) } catch (e: Exception) { raf.close(); throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย") }
-        if (!hdr.copyOfRange(0, 4).contentEquals(Vault.FILE_MAGIC)) { raf.close(); throw CorruptData("ไม่ใช่ไฟล์ BestSpace") }
+        try { src.readFullyAt(0L, hdr) } catch (e: Exception) { src.close(); throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย") }
+        if (!hdr.copyOfRange(0, 4).contentEquals(Vault.FILE_MAGIC)) { src.close(); throw CorruptData("ไม่ใช่ไฟล์ BestSpace") }
         prefix = hdr.copyOfRange(4, 12)
     }
 
@@ -1528,11 +1563,15 @@ class DecryptedReader(file: File, key: ByteArray, private val fid: ByteArray, va
         if (closed) throw java.io.IOException("closed")
         if (i == ci) return cd
         val want = (minOf(Vault.CHUNK.toLong(), size - i * Vault.CHUNK) + Vault.TAG).toInt()
-        raf.seek(12 + i * (4 + Vault.CHUNK + Vault.TAG))
-        val len = raf.readInt()
+        val raw = ByteArray(4 + want)
+        try { src.readFullyAt(12L + i * (4L + Vault.CHUNK + Vault.TAG), raw) }
+        catch (e: Exception) { throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย") }
+        val len = ((raw[0].toInt() and 0xff) shl 24) or
+            ((raw[1].toInt() and 0xff) shl 16) or
+            ((raw[2].toInt() and 0xff) shl 8) or
+            (raw[3].toInt() and 0xff)
         if (len != want) throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย")
-        val ct = ByteArray(want)
-        raf.readFully(ct)
+        val ct = raw.copyOfRange(4, raw.size)
         val final = i == nChunks - 1
         val aad = Vault.FILE_MAGIC + fid + Crypto.be32(i.toInt()) + byteArrayOf(if (final) 1 else 0)
         val pt = try { Crypto.gcmDecrypt(key, prefix + Crypto.be32(i.toInt()), ct, aad) }
@@ -1584,6 +1623,6 @@ class DecryptedReader(file: File, key: ByteArray, private val fid: ByteArray, va
         if (closed) return
         closed = true
         Crypto.wipe(cd); Crypto.wipe(key)
-        raf.close()
+        src.close()
     }
 }

@@ -159,9 +159,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private val gens = GenStore(File(app.filesDir, "seen.json"))
     private var cleanedOnStart = 0
     val deviceId: String = loadDeviceId()
-    var vaultDir by mutableStateOf(File(prefs.getString("vault", null) ?: Storage.defaultVault().path))
+    var vaultLoc by mutableStateOf(VaultLoc.parse(prefs.getString("vault", null)))
         private set
-    var vault: Vault = newVault(vaultDir)
+    val vaultDir: File get() = (vaultLoc as? VaultLoc.Local)?.dir ?: Storage.defaultVault()
+    var vault: Vault = newVault(vaultLoc)
         private set
 
     var gate by mutableStateOf(Gate.PERMISSION)
@@ -318,9 +319,18 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         return v
     }
 
-    private fun newVault(dir: File) = Vault(dir, Storage.keyDir()).also {
-        it.device = deviceId; it.journal = journal; it.keyLocator = ::locateKey; it.genStore = gens
+    private fun newVault(loc: VaultLoc): Vault {
+        val v = when (loc) {
+            is VaultLoc.Local -> Vault(loc.dir, Storage.keyDir())
+            is VaultLoc.Saf -> Vault(SafVaultStore(app, loc.treeUri, loc.subPath, loc.label), Storage.keyDir())
+        }
+        return v.also {
+            it.device = deviceId; it.journal = journal; it.keyLocator = ::locateKey; it.genStore = gens
+            it.scratchDir = File(app.cacheDir, "vault_scratch")
+        }
     }
+
+    private fun newVault(dir: File) = newVault(VaultLoc.Local(dir))
 
     // ตำแหน่งไฟล์กุญแจที่ผู้ใช้เลือก (ลายนิ้วมือ → URI / path / หรือเก็บแบบเข้ารหัสในแอป)
     private fun keyUriOf(fp: String): Uri? = prefs.getString("key_$fp", null)?.let { Uri.parse(it) }
@@ -364,6 +374,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
     private fun initialGate() = when {
         !Storage.hasAccess(app) -> Gate.PERMISSION
+        vaultLoc.isRemote -> Gate.UNLOCK
         vault.exists() -> Gate.UNLOCK
         else -> Gate.SETUP
     }
@@ -525,7 +536,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val oldVault = vault
         if (dirtySnap != null || fakeSession) {
             fakeSession = false
-            vault = newVault(vaultDir)
+            vault = newVault(vaultLoc)
         } else {
             oldVault.lock()
         }
@@ -540,7 +551,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val old = ArrayList<Bitmap>()
         old.addAll(clearThumbs())
         synchronized(liveBitmaps) { liveBitmaps.mapNotNullTo(old) { it.get() }; liveBitmaps.clear() }
-        gate = if (!Storage.hasAccess(app)) Gate.PERMISSION else if (vault.exists()) Gate.UNLOCK else Gate.SETUP
+        gate = if (!Storage.hasAccess(app)) Gate.PERMISSION else if (vault.isRemote || vault.exists()) Gate.UNLOCK else Gate.SETUP
         decoy = true
         notesOpen = false
         error = null; notice = null                 // ข้อความค้างอาจมีชื่อไฟล์ – ไม่ให้โผล่บนหน้าล็อค
@@ -661,7 +672,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         try {
             dropThumbsForScrypt()
             val check = task("กำลังตรวจรหัส…", true) { rep ->
-                val v = newVault(vaultDir)
+                val v = newVault(vaultLoc)
                 try { v.verifyPassword(pw) { rep.frac(it) }; "same" }
                 catch (_: WrongPassword) { "ok" }
                 catch (_: KeyfileMissing) { "keyfile_missing" }
@@ -687,10 +698,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     // ================================================================== ตำแหน่งตู้
-    private fun setVaultDir(dir: File, save: Boolean) {
-        vaultDir = dir
-        vault = newVault(dir)
-        if (save) prefs.edit().putString("vault", dir.absolutePath).commit()
+    private fun setVaultLoc(loc: VaultLoc, save: Boolean) {
+        vaultLoc = loc
+        vault = newVault(loc)
+        if (save) prefs.edit().putString("vault", loc.raw).commit()
         keyMissing = false
         rememberedKeyMode = null
         unlockMsg = null
@@ -700,7 +711,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun useDefaultLocation() {
         if (vault.isUnlocked) return
-        setVaultDir(Storage.defaultVault(), true)
+        setVaultLoc(VaultLoc.Local(Storage.defaultVault()), true)
         gate = if (vault.exists()) Gate.UNLOCK else Gate.SETUP
     }
 
@@ -722,34 +733,48 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun addShortcut() = flow {
-        val path = vaultDir.absolutePath
-        if (shortcuts.any { it.second == path }) return@flow
-        val def = if (path == Storage.defaultVault().absolutePath) "ตู้หลัก"
-            else (if (vaultDir.name == ".bestspace") vaultDir.parentFile?.name else vaultDir.name) ?: "ตู้"
-        val name = show(AskInput("บันทึกปุ่มลัด", "ชื่อปุ่ม", def,
+        val raw = vaultLoc.raw
+        if (shortcuts.any { it.second == raw }) return@flow
+        val name = show(AskInput("บันทึกปุ่มลัด", "ชื่อปุ่ม", vaultLoc.shortName,
             hint = "กดปุ่มนี้ที่หน้าใส่รหัสเพื่อสลับมาตู้นี้ (ไฟล์กุญแจที่เลือกไว้ของตู้นี้ใช้ตามไปด้วย)"))?.trim()?.take(24)
         if (name.isNullOrEmpty()) return@flow
-        saveShortcuts(shortcuts + (name to path))
+        saveShortcuts(shortcuts + (name to raw))
     }
 
     fun removeShortcut(path: String) = flow {
         val s = shortcuts.firstOrNull { it.second == path } ?: return@flow
-        if (show(AskConfirm("ลบปุ่มลัด", "ลบปุ่มลัด \"${s.first}\"?\n${s.second}\n\n(ลบแค่ปุ่ม ตู้และไฟล์ไม่ถูกลบ)", "ลบปุ่ม")))
+        val shownPath = VaultLoc.parse(s.second).displayPath
+        if (show(AskConfirm("ลบปุ่มลัด", "ลบปุ่มลัด \"${s.first}\"?\n$shownPath\n\n(ลบแค่ปุ่ม ตู้และไฟล์ไม่ถูกลบ)", "ลบปุ่ม")))
             saveShortcuts(shortcuts.filter { it.second != path })
     }
 
     fun useShortcut(path: String) {
-        if (vault.isUnlocked || busy != null || path == vaultDir.absolutePath) return
-        val dir = File(path)
-        if (!File(dir, "vault.json").exists() && !Vault.hasValidTmpMeta(dir)) {
-            unlockMsg = "ไม่พบตู้ที่ $path\n(ถอดการ์ด / ย้ายหรือลบโฟลเดอร์?) กดค้างที่ปุ่มเพื่อลบปุ่มลัด"
-            return
+        if (vault.isUnlocked || busy != null || path == vaultLoc.raw) return
+        val loc = VaultLoc.parse(path)
+        when (loc) {
+            is VaultLoc.Local -> {
+                if (!File(loc.dir, "vault.json").exists() && !Vault.hasValidTmpMeta(loc.dir)) {
+                    unlockMsg = "ไม่พบตู้ที่ ${loc.displayPath}\n(ถอดการ์ด / ย้ายหรือลบโฟลเดอร์?) กดค้างที่ปุ่มเพื่อลบปุ่มลัด"
+                    return
+                }
+                setVaultLoc(loc, true)
+                gate = Gate.UNLOCK
+            }
+            is VaultLoc.Saf -> flow {
+                val ok = task("กำลังเชื่อมตู้บนคลาวด์…") {
+                    try { newVault(loc).exists() } catch (_: Exception) { false }
+                }
+                if (!ok) {
+                    unlockMsg = "เข้าถึงตู้บนคลาวด์ไม่ได้ (${loc.displayPath})\nตรวจสอบว่า PocketCloud เชื่อมต่ออยู่ หรือกดค้างที่ปุ่มเพื่อลบปุ่มลัด"
+                    return@flow
+                }
+                setVaultLoc(loc, true)
+                gate = Gate.UNLOCK
+            }
         }
-        setVaultDir(dir, true)
-        gate = Gate.UNLOCK
     }
 
-    /** เลือกโฟลเดอร์ .bestspace (หรือโฟลเดอร์ที่มี .bestspace อยู่ข้างใน) – ไม่พบ = ถามสร้างใหม่ที่นั่น */
+    /** เลือกโฟลเดอร์ .bestspace (หรือโฟลเดอร์ที่มี .bestspace อยู่ข้างใน) ทั้งในเครื่องและคลาวด์ผ่าน SAF (เช่น PocketCloud) */
     fun browseVault() {
         if (vault.isUnlocked) { if (busy != null) return; lockNow("ล็อคแล้ว – เลือกตู้ที่จะเปิด") }
         flow { browseFlow() }
@@ -758,22 +783,64 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun browseFlow() {
         val uri = pickTree() ?: return
         val folder = Storage.treeToFile(uri)
-        if (folder == null || !folder.isDirectory) {
-            show(AskInfo("เลือกที่นี่ไม่ได้", "ตู้ต้องอยู่ในที่เก็บข้อมูลของเครื่องหรือ SD card (ไม่ใช่คลาวด์ เช่น Google Drive)\n" +
-                "ถ้าจะใช้ตู้ร่วมกับคอมผ่านคลาวด์ ให้ใช้แอปซิงก์ที่ซิงก์ลงโฟลเดอร์ในเครื่อง เช่น Syncthing / FolderSync"))
+        if (folder != null && folder.isDirectory) {
+            var found = Storage.resolveVaultDir(folder)
+            if (found == null) {
+                val target = if (folder.name == ".bestspace") folder else File(folder, ".bestspace")
+                if (target.exists() && (target.list()?.any { it != ".nomedia" } == true)) {
+                    show(AskInfo("ไม่ใช่ตู้ BestSpace", "${target.path}\nมีไฟล์อื่นอยู่และไม่ใช่ตู้ BestSpace")); return
+                }
+                if (!show(AskConfirm("ไม่พบตู้", "ไม่พบตู้ BestSpace ในโฟลเดอร์นี้\n\nสร้างตู้ใหม่ที่\n${target.path}\nไหม?", "สร้างที่นี่"))) return
+                found = target
+            }
+            setVaultLoc(VaultLoc.Local(found), false)
+            if (vault.exists()) { prefs.edit().putString("vault", vaultLoc.raw).commit(); gate = Gate.UNLOCK } else gate = Gate.SETUP
             return
         }
-        var found = Storage.resolveVaultDir(folder)
-        if (found == null) {
-            val target = if (folder.name == ".bestspace") folder else File(folder, ".bestspace")
-            if (target.exists() && (target.list()?.any { it != ".nomedia" } == true)) {
-                show(AskInfo("ไม่ใช่ตู้ BestSpace", "${target.path}\nมีไฟล์อื่นอยู่และไม่ใช่ตู้ BestSpace")); return
-            }
-            if (!show(AskConfirm("ไม่พบตู้", "ไม่พบตู้ BestSpace ในโฟลเดอร์นี้\n\nสร้างตู้ใหม่ที่\n${target.path}\nไหม?", "สร้างที่นี่"))) return
-            found = target
+
+        // โฟลเดอร์บนคลาวด์ผ่าน SAF (เช่น PocketCloudDocumentsProvider ของ privatecloud)
+        try {
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (_: Exception) {
+            try {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
         }
-        setVaultDir(found, false)
-        if (vault.exists()) { prefs.edit().putString("vault", found.absolutePath).commit(); gate = Gate.UNLOCK } else gate = Gate.SETUP
+
+        val probe = task("กำลังตรวจสอบโฟลเดอร์คลาวด์…") {
+            val directLabel = VaultLoc.friendlySafLabel(app, uri, "")
+            val directStore = SafVaultStore(app, uri, "", directLabel)
+            if (Vault(directStore, null).exists()) {
+                return@task Triple(VaultLoc.Saf(uri, "", directLabel), true, null as String?)
+            }
+            val innerLabel = VaultLoc.friendlySafLabel(app, uri, ".bestspace")
+            val innerStore = SafVaultStore(app, uri, ".bestspace", innerLabel)
+            if (Vault(innerStore, null).exists()) {
+                return@task Triple(VaultLoc.Saf(uri, ".bestspace", innerLabel), true, null as String?)
+            }
+            val selectedName = try { DocumentFile.fromTreeUri(app, uri)?.name ?: "" } catch (_: Exception) { "" }
+            val targetSub = if (selectedName == ".bestspace") "" else ".bestspace"
+            val targetLabel = VaultLoc.friendlySafLabel(app, uri, targetSub)
+            val targetStore = if (targetSub.isEmpty()) directStore else innerStore
+            val nonEmptyOther = targetStore.isDir("") && targetStore.list("").any { it.name != ".nomedia" }
+            Triple(VaultLoc.Saf(uri, targetSub, targetLabel), false, if (nonEmptyOther) targetLabel else null)
+        }
+        val (loc, existed, conflictLabel) = probe
+        if (existed) {
+            setVaultLoc(loc, true)
+            gate = Gate.UNLOCK
+            return
+        }
+        if (conflictLabel != null) {
+            show(AskInfo("ไม่ใช่ตู้ BestSpace", "$conflictLabel\nมีไฟล์อื่นอยู่และไม่ใช่ตู้ BestSpace"))
+            return
+        }
+        if (!show(AskConfirm("ไม่พบตู้", "ไม่พบตู้ BestSpace ในโฟลเดอร์คลาวด์นี้\n\nสร้างตู้ใหม่ที่\n${loc.displayPath}\nไหม?", "สร้างที่นี่"))) return
+        setVaultLoc(loc, false)
+        gate = Gate.SETUP
     }
 
     // ================================================================== สร้าง / ปลดล็อค
@@ -785,7 +852,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 vault.create(pw, useKey) { r.frac(it) }
             }
         } finally { Crypto.wipe(pw) }
-        prefs.edit().putString("vault", vaultDir.absolutePath).commit()
+        prefs.edit().putString("vault", vaultLoc.raw).commit()
         lockout().succeeded()
         vault.sessionTouch(true)
         enterMain()
@@ -793,8 +860,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshWait() {
-        waitUntil = try { if (vault.exists()) System.currentTimeMillis() + (lockout().waitLeft() * 1000).toLong() else 0L }
-        catch (_: Exception) { 0L }
+        waitUntil = try {
+            if (vault.isRemote || vault.exists()) System.currentTimeMillis() + (lockout().waitLeft() * 1000).toLong() else 0L
+        } catch (_: Exception) { 0L }
     }
 
     fun unlock(pw: CharArray) = flow {
@@ -827,7 +895,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             refreshWait()
             val leftFree = Lockout.FREE_TRIES - st.fails
             var hint = ""
-            if (vault.root.list()?.any { Vault.conflictKind(it) == "vault" } == true)
+            if (vault.localRoot?.list()?.any { Vault.conflictKind(it) == "vault" } == true)
                 hint = "\n(พบ vault.json อีกฉบับจากโปรแกรมซิงก์ – ถ้าเพิ่งเปลี่ยนรหัสจากเครื่องอื่น รอให้ซิงก์เสร็จ หรือใช้รหัสเดิม)"
             unlockMsg = if (lo.waitLeft() > 0) null
             else "รหัสผ่านไม่ถูกต้อง" + (if (leftFree in 1 until Lockout.FREE_TRIES) " (เหลืออีก $leftFree ครั้งก่อนต้องรอ)" else "") + hint
@@ -853,7 +921,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         }
         val st = lo.succeeded()
         refreshWait()
-        try { File(vault.root, ".nomedia").createNewFile() } catch (_: Exception) {}   // ตู้จากคอม: กันแอปแกลเลอรีสแกน
+        vault.store.touchNoMedia()
         vault.sessionTouch(true)
         enterMain()
         if (gen != lockGen || !vault.isUnlocked) return@flow
@@ -905,11 +973,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val sec = task("กำลังอ่านไฟล์กุญแจ…") { vault.keySecret() } ?: throw VaultException("ไม่พบไฟล์กุญแจของตู้นี้")
         try {
             val uri = pickCreate("bestspace-${Keyfiles.fp(sec)}.key") ?: return
-            Storage.docToFile(app, uri)?.let { f ->
-                if (Dest.isPathInsideOrSame(f, vault.root)) {
-                    try { android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri) } catch (_: Exception) {}
-                    throw VaultException("ห้ามเก็บไฟล์กุญแจไว้ในโฟลเดอร์ .bestspace – เลือกที่อื่น")
-                }
+            val insideLocal = vault.localRoot?.let { r -> Storage.docToFile(app, uri)?.let { f -> Dest.isPathInsideOrSame(f, r) } } == true
+            val insideSaf = (vault.store as? SafVaultStore)?.containsSafUri(uri) == true
+            if (insideLocal || insideSaf) {
+                try { android.provider.DocumentsContract.deleteDocument(app.contentResolver, uri) } catch (_: Exception) {}
+                throw VaultException("ห้ามเก็บไฟล์กุญแจไว้ในโฟลเดอร์ .bestspace – เลือกที่อื่น")
             }
             task("กำลังบันทึกไฟล์กุญแจ…") {
                 val txtBytes = Keyfiles.text(sec).toByteArray(Charsets.UTF_8)
@@ -934,11 +1002,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
      */
     fun importKeyfile() = flow {
         val uri = pickDocs(arrayOf("*/*"), false).firstOrNull() ?: return@flow
-        val sec = task("กำลังอ่านไฟล์กุญแจ…") { readKeyUri(uri) }
-            ?: throw VaultException("อ่านไฟล์ไม่ได้ หรือไฟล์นี้ไม่ใช่ไฟล์กุญแจของ BestSpace")
+        val (sec, want) = task("กำลังอ่านไฟล์กุญแจ…") { readKeyUri(uri) to vault.keyfileFp() }
+        if (sec == null) throw VaultException("อ่านไฟล์ไม่ได้ หรือไฟล์นี้ไม่ใช่ไฟล์กุญแจของ BestSpace")
         try {
             val fp = Keyfiles.fp(sec)
-            val want = vault.keyfileFp()
             if (want != null && fp != want) {
                 throw VaultException("ไฟล์กุญแจนี้ไม่ใช่ของตู้นี้\n(ของตู้นี้: $want • ไฟล์นี้: $fp)")
             }
@@ -1009,8 +1076,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun forgetRememberedKeyfile() = flow {
-        val fp = try { vault.keyfileFp() } catch (_: Exception) { null } ?: return@flow
-        val mode = rememberedModeFor(vault) ?: return@flow
+        val (fp, mode) = withContext(Dispatchers.IO) {
+            val f = try { vault.keyfileFp() } catch (_: Exception) { null }
+            val m = if (f != null) rememberedModeFor(vault) else null
+            f to m
+        }
+        if (fp == null || mode == null) return@flow
         val desc = if (mode == "app")
             "ลบไฟล์กุญแจที่เก็บแบบเข้ารหัสไว้ในตัวแอป (ลายนิ้วมือ $fp)?\n\n" +
                 "• หลังลบแล้ว จะต้องเลือกไฟล์กุญแจใหม่ในครั้งถัดไป (หรือมีไฟล์กุญแจอยู่ที่เดิม)\n" +
@@ -1038,7 +1109,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun addKeyfile() = flow {
         val gen = lockGen
-        if (vault.needsKeyfile()) return@flow
+        if (withContext(Dispatchers.IO) { vault.needsKeyfile() }) return@flow
         if (!show(AskConfirm("เพิ่มไฟล์กุญแจ", "เพิ่มไฟล์กุญแจ (bestspace.key ในที่เก็บข้อมูลหลัก) ให้ตู้นี้?\n\n" +
                 "• หลังจากนี้ต้องมีทั้งรหัสผ่าน + ไฟล์กุญแจ จึงจะเปิดตู้ได้\n" +
                 "• คนที่ได้ไปแค่โฟลเดอร์ .bestspace จะเดารหัสผ่านไม่ได้\n" +
@@ -1591,10 +1662,13 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     /** ไฟล์ของตู้เอง (ในโฟลเดอร์ตู้) หรือไฟล์กุญแจ – ห้ามนำเข้า/ลบ (ลบแล้วตู้เปิดไม่ได้อีก) */
     fun isVaultOwnFile(f: File?): Boolean = isVaultOwn(f)
 
-    fun vaultRootPaths(): List<String> = listOfNotNull(
-        try { vault.root.canonicalPath } catch (_: Exception) { null },
-        vault.root.absolutePath,
-    ).distinct()
+    fun vaultRootPaths(): List<String> {
+        val r = vault.localRoot ?: return emptyList()
+        return listOfNotNull(
+            try { r.canonicalPath } catch (_: Exception) { null },
+            r.absolutePath,
+        ).distinct()
+    }
 
     fun isVaultOwnPath(path: String?, name: String?, vaultRoots: List<String>): Boolean {
         val n = (name ?: path?.substringAfterLast('/') ?: "").lowercase()
@@ -1605,16 +1679,29 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun isVaultOwn(f: File?): Boolean {
         if (f == null) return false
-        val p = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
-        val root = try { vault.root.canonicalPath } catch (_: Exception) { vault.root.absolutePath }
-        if (p == root || p.startsWith("$root/")) return true
+        val lr = vault.localRoot
+        if (lr != null) {
+            val p = try { f.canonicalPath } catch (_: Exception) { f.absolutePath }
+            val root = try { lr.canonicalPath } catch (_: Exception) { lr.absolutePath }
+            if (p == root || p.startsWith("$root/")) return true
+        }
         val n = f.name.lowercase()
         return n.startsWith("bestspace") && n.endsWith(".key")
     }
 
+    private fun isVaultOwn(s: Source): Boolean {
+        if (isVaultOwn(s.file)) return true
+        val n = s.name.lowercase()
+        if (n.startsWith("bestspace") && n.endsWith(".key")) return true
+        val u = s.uri
+        val st = vault.store
+        if (u != null && st is SafVaultStore && st.containsSafUri(u)) return true
+        return false
+    }
+
     private suspend fun importSources(all: List<Source>, base: File?) {
         val gen = lockGen
-        val sources = all.filter { !isVaultOwn(it.file) }
+        val sources = all.filter { !isVaultOwn(it) }
         val skipped = all.size - sources.size
         if (sources.isEmpty()) {
             show(AskInfo("นำเข้าไม่ได้", "ไฟล์ที่เลือกเป็นไฟล์ของตู้เองหรือไฟล์กุญแจ – นำเข้าไม่ได้ (ถ้าลบ ตู้จะเปิดไม่ได้อีก)"))
@@ -1899,7 +1986,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val strip = askStrip(items.map { it.first }) ?: return@flow
         val uri = pickTree() ?: return@flow
         val dest = Dest.fromTree(app, uri) ?: throw VaultException("เขียนลงโฟลเดอร์นี้ไม่ได้")
-        if (dest.isInsideOrSame(vault.root)) throw VaultException("ห้ามส่งออกไปในโฟลเดอร์ตู้ – เลือกที่อื่น")
+        if (dest.isInsideOrSame(vault)) throw VaultException("ห้ามส่งออกไปในโฟลเดอร์ตู้ – เลือกที่อื่น")
         var kept = 0
         val written = ArrayList<File>()
         val failed = ArrayList<String>()
@@ -1916,11 +2003,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 dirs[path]?.let { return it }
                 val parent = dirFor(path.dropLast(1))
                 val seg = Mime.safeName(path.last())
-                if (parent is Dest.Local && Dest.isPathInsideOrSame(File(parent.dir, seg), vault.root)) {
+                val lr = vault.localRoot
+                if (lr != null && parent is Dest.Local && Dest.isPathInsideOrSame(File(parent.dir, seg), lr)) {
                     throw VaultException("ห้ามส่งออกไปในโฟลเดอร์ตู้ – เลือกที่อื่น")
                 }
                 val sub = parent.child(seg)
-                if (sub.isInsideOrSame(vault.root)) {
+                if (sub.isInsideOrSame(vault)) {
                     throw VaultException("ห้ามส่งออกไปในโฟลเดอร์ตู้ – เลือกที่อื่น")
                 }
                 return sub.also { dirs[path] = it }
@@ -2081,7 +2169,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             val uri = pickTree() ?: return@flow
             lastTree = uri
             val d = Dest.fromTree(app, uri) ?: throw VaultException("เขียนลงโฟลเดอร์นี้ไม่ได้")
-            if (d.isInsideOrSame(vault.root)) throw VaultException("ห้ามสร้างไฟล์แชร์ในโฟลเดอร์ตู้ – เลือกที่อื่น")
+            if (d.isInsideOrSame(vault)) throw VaultException("ห้ามสร้างไฟล์แชร์ในโฟลเดอร์ตู้ – เลือกที่อื่น")
             d
         } else {
             shareDir.mkdirs(); Dest.Local(shareDir)
@@ -2226,7 +2314,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val gen = lockGen
         val uri = pickTree() ?: return@flow
         val dest = Dest.fromTree(app, uri) ?: throw VaultException("เขียนลงโฟลเดอร์นี้ไม่ได้")
-        if (dest.isInsideOrSame(vault.root)) throw VaultException("ห้ามสำรองไว้ในโฟลเดอร์ตู้เอง – เลือกที่อื่น")
+        if (dest.isInsideOrSame(vault)) throw VaultException("ห้ามสำรองไว้ในโฟลเดอร์ตู้เอง – เลือกที่อื่น")
         val tree = holdTree(uri, dest)
         val name = try { task("กำลังสำรองตู้…", true, keepAlive = true) { rep ->
             val baseName = "bestspace-backup-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -2248,9 +2336,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             val tok = journalOut("outdir", t.path, tree)
             try {
                 val fd = t.child("files")
-                val idx = synchronized(vault) { vault.indexFile.readBytes() }
-                val list = vault.filesDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".bsf") || it.name.endsWith(".bst")) } ?: emptyList()
-                val total = vault.metaFile.length() + idx.size + list.sumOf { it.length() }
+                val idx = synchronized(vault) { vault.store.readBytes("index.enc") }
+                val list = vault.store.list("files").filter { !it.isDir && (it.name.endsWith(".bsf") || it.name.endsWith(".bst")) }
+                val metaSize = vault.store.sizeOf("vault.json")
+                val total = metaSize + idx.size + list.sumOf { it.size }
                 val job = rep.start("กำลังสำรองตู้ (+ ตรวจอ่านกลับ)", list.size + 2, total * 2, total)
                 var i = 0
                 fun put(d: Dest, n: String, size: Long, src: () -> java.io.InputStream) {
@@ -2258,9 +2347,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                     job.file(i, "", size * 2, "")
                     copyVerified(d, n, src) { ph, b -> job.advance(if (ph == 0) b else size + b) }
                 }
-                put(t, "vault.json", vault.metaFile.length()) { vault.metaFile.inputStream() }
+                put(t, "vault.json", metaSize) { vault.store.openInput("vault.json") }
                 put(t, "index.enc", idx.size.toLong()) { idx.inputStream() }
-                for (f in list) put(fd, f.name, f.length()) { f.inputStream() }
+                for (f in list) put(fd, f.name, f.size) { vault.store.openInput("files/${f.name}") }
                 t.renameSelf(folderName)
                 journal.remove(tok)
             } catch (e: Exception) {
@@ -2274,7 +2363,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         if (gen != lockGen || !vault.isUnlocked) return@flow
         show(AskInfo("สำรองข้อมูล", "สำรองเสร็จ:\n${dest.label}/$name\n\nกู้คืน: เปลี่ยนชื่อโฟลเดอร์นี้เป็น .bestspace " +
             "แล้วกด \"เลือกตู้อื่น\" ชี้ไปที่โฟลเดอร์นั้น แล้วเปิดด้วยรหัสผ่านหลักตอนสำรอง" +
-            if (vault.needsKeyfile()) "\n\n🔑 ตู้นี้ใช้ไฟล์กุญแจ: ไฟล์สำรองนี้ไม่มีกุญแจอยู่ข้างใน (ตั้งใจ) – เก็บไฟล์กุญแจสำรองไว้คนละที่" else ""))
+            if (needsKey) "\n\n🔑 ตู้นี้ใช้ไฟล์กุญแจ: ไฟล์สำรองนี้ไม่มีกุญแจอยู่ข้างใน (ตั้งใจ) – เก็บไฟล์กุญแจสำรองไว้คนละที่" else ""))
     }
 
     fun clearCache() = flow {
@@ -2337,20 +2426,23 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun securityInfo() = flow {
-        val vault = if (fakeSession) newVault(vaultDir) else this@VaultModel.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
-        val kfStatus = if (!vault.needsKeyfile()) "ไม่ได้ใช้"
-        else vault.keyfilePath()?.path
-            ?: vault.keyfileFp()?.let { fp ->
-                when {
-                    appKeys.has(fp) -> "เก็บในตัวแอป (เข้ารหัส Android Keystore)"
-                    keyUriOf(fp) != null -> "ตำแหน่งที่เลือกไว้: ${Uri.decode(keyUriOf(fp)?.lastPathSegment ?: "")}"
-                    prefs.getString("keypath_$fp", null) != null -> "ตำแหน่งที่เลือกไว้: ${prefs.getString("keypath_$fp", null)}"
-                    else -> null
-                }
-            } ?: "ไม่พบ!"
+        val v = if (fakeSession) newVault(vaultLoc) else this@VaultModel.vault  // ตู้หลอก: แสดงข้อมูลตู้ที่เลือกไว้
+        val kfStatus = withContext(Dispatchers.IO) {
+            if (!v.needsKeyfile()) "ไม่ได้ใช้"
+            else v.keyfilePath()?.path
+                ?: v.keyfileFp()?.let { fp ->
+                    when {
+                        appKeys.has(fp) -> "เก็บในตัวแอป (เข้ารหัส Android Keystore)"
+                        keyUriOf(fp) != null -> "ตำแหน่งที่เลือกไว้: ${Uri.decode(keyUriOf(fp)?.lastPathSegment ?: "")}"
+                        prefs.getString("keypath_$fp", null) != null -> "ตำแหน่งที่เลือกไว้: ${prefs.getString("keypath_$fp", null)}"
+                        else -> null
+                    }
+                } ?: "ไม่พบ!"
+        }
+        val modeNote = if (v.isRemote) " (คลาวด์ผ่าน SAF – สตรีมตรงไม่เก็บทั้งตู้ลงเครื่อง)" else ""
         show(AskInfo("ความปลอดภัย",
             "BestSpace v${appVersion(app)}  •  by Northxbar\n\n" +
-            "• ตู้: ${vault.root.path}\n• ไฟล์กุญแจ: $kfStatus\n\n" +
+            "• ตู้: ${v.store.displayPath}$modeNote\n• ไฟล์กุญแจ: $kfStatus\n\n" +
                 "• เข้ารหัส AES-256-GCM ทุกไฟล์ (คีย์แยกต่อไฟล์) • รหัสผ่าน: scrypt (N=2^17)\n" +
                 "• ดู/เล่น/แก้ไขในแอป: ถอดรหัสในหน่วยความจำเท่านั้น ไม่มีไฟล์ถอดรหัสลงเครื่อง\n" +
                 "• ห้ามแคปหน้าจอ/อัดหน้าจอ • ภาพในหน้าแอปล่าสุดเป็นสีดำ\n" +

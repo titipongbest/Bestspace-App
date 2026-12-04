@@ -105,10 +105,10 @@ fun PermissionScreen(requestAccess: () -> Unit) {
 
 @Composable
 private fun LocationCard(model: VaultModel) {
-    val isDefault = model.vaultDir.absolutePath == Storage.defaultVault().absolutePath
+    val isDefault = model.vaultLoc.raw == Storage.defaultVault().absolutePath
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.Panel).padding(12.dp)) {
         Text("ตำแหน่งตู้", color = Palette.Muted, fontSize = 12.sp)
-        Text(model.vaultDir.absolutePath, color = Palette.Fg, fontSize = 14.sp)
+        Text(model.vaultLoc.displayPath, color = Palette.Fg, fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { model.browseVault() }) {
                 Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
@@ -212,7 +212,7 @@ fun UnlockScreen(model: VaultModel) {
             }
         }
         Text(
-            model.vaultDir.absolutePath,
+            model.vaultLoc.displayPath,
             color = Palette.Muted, fontSize = 11.sp, textAlign = TextAlign.Center,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(),
         )
@@ -442,7 +442,7 @@ fun UnlockScreen(model: VaultModel) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VaultShortcuts(model: VaultModel) {
-    val cur = model.vaultDir.absolutePath
+    val cur = model.vaultLoc.raw
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
         model.shortcuts.forEach { (name, path) ->

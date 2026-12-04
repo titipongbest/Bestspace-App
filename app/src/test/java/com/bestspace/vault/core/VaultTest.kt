@@ -2,12 +2,14 @@ package com.bestspace.vault.core
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 
@@ -480,5 +482,216 @@ class VaultTest {
         v.lock()
         assertNull(v.folderStats(rootDir))
     }
+
+    /** จำลอง VaultStore บนคลาวด์ (เช่น PocketCloudDocumentsProvider) แบบอ่าน-เขียนในหน่วยความจำ */
+    private class MemoryRemoteStore(override val id: String = "saf|mock|cloud") : VaultStore {
+        override val displayPath: String = "☁ PocketCloud / .bestspace"
+        override val isRemote: Boolean = true
+        override val localRoot: File? = null
+
+        val files = LinkedHashMap<String, ByteArray>()
+        val dirs = LinkedHashSet<String>().apply { add("") }
+        var randomReads = 0
+        var randomBytesRead = 0L
+
+        private fun norm(p: String) = p.trim('/').replace('\\', '/')
+
+        override fun exists(relPath: String): Boolean {
+            val c = norm(relPath)
+            return c in files || c in dirs
+        }
+
+        override fun isDir(relPath: String): Boolean = norm(relPath) in dirs
+
+        override fun sizeOf(relPath: String): Long = files[norm(relPath)]?.size?.toLong() ?: 0L
+
+        override fun readBytes(relPath: String): ByteArray =
+            files[norm(relPath)]?.copyOf() ?: throw java.io.FileNotFoundException(relPath)
+
+        override fun openInput(relPath: String): java.io.InputStream =
+            readBytes(relPath).inputStream()
+
+        override fun openRandomRead(relPath: String): RandomReadSource {
+            val data = files[norm(relPath)] ?: throw java.io.FileNotFoundException(relPath)
+            return object : RandomReadSource {
+                override val length: Long = data.size.toLong()
+                override fun readFullyAt(offset: Long, buf: ByteArray, off: Int, len: Int) {
+                    if (offset < 0 || offset + len > data.size) throw CorruptData("EOF")
+                    System.arraycopy(data, offset.toInt(), buf, off, len)
+                    randomReads++
+                    randomBytesRead += len
+                }
+                override fun close() {}
+            }
+        }
+
+        override fun ensureDirs() {
+            dirs.add("")
+            dirs.add("files")
+        }
+
+        override fun writeAtomic(relPath: String, data: ByteArray, secureReplace: Boolean) {
+            val c = norm(relPath)
+            if (c.contains('/')) dirs.add(c.substringBeforeLast('/'))
+            files[c] = data.copyOf()
+        }
+
+        override fun <T> writeStream(relPath: String, writer: (java.io.OutputStream) -> T): T {
+            val c = norm(relPath)
+            if (c.contains('/')) dirs.add(c.substringBeforeLast('/'))
+            val baos = ByteArrayOutputStream()
+            val res = writer(baos)
+            files[c] = baos.toByteArray()
+            return res
+        }
+
+        override fun delete(relPath: String, secure: Boolean): Boolean {
+            val c = norm(relPath)
+            files.remove(c)
+            dirs.remove(c)
+            return true
+        }
+
+        override fun rename(relPath: String, newName: String): Boolean {
+            val c = norm(relPath)
+            val data = files.remove(c) ?: return false
+            val target = if (c.contains('/')) "${c.substringBeforeLast('/')}/$newName" else newName
+            if (target in files) return false // จำลอง SAF ที่ไม่ยอมทับชื่อเดิมตอน rename
+            files[target] = data
+            return true
+        }
+
+        override fun list(relDir: String): List<StoreEntry> {
+            val prefix = norm(relDir)
+            val seen = LinkedHashMap<String, StoreEntry>()
+            for ((k, v) in files) {
+                val rest = when {
+                    prefix.isEmpty() -> k
+                    k.startsWith("$prefix/") -> k.removePrefix("$prefix/")
+                    else -> continue
+                }
+                if ('/' !in rest) seen[rest] = StoreEntry(rest, v.size.toLong(), 0L, false)
+            }
+            for (d in dirs) {
+                if (d.isEmpty() || d == prefix) continue
+                val rest = when {
+                    prefix.isEmpty() -> d
+                    d.startsWith("$prefix/") -> d.removePrefix("$prefix/")
+                    else -> continue
+                }
+                if ('/' !in rest && rest.isNotEmpty()) seen[rest] = StoreEntry(rest, 0L, 0L, true)
+            }
+            return seen.values.toList()
+        }
+    }
+
+    @Test fun remoteStoreFullReadWriteAndRandomAccessSeek() {
+        val scratch = tmp()
+        val store = MemoryRemoteStore()
+        val v = Vault(store, null).apply { scratchDir = scratch }
+        assertFalse(v.exists())
+        v.create("cloud-pass-1234", useKeyfile = false)
+        assertTrue(v.exists())
+        assertTrue(v.isRemote)
+        assertNull(v.localRoot)
+
+        // สร้างไฟล์ขนาด ~2.3 MiB (3 ก้อน) เพื่อทดสอบสตรีม/กรอแบบ random-access
+        val big = ByteArray(2 * Vault.CHUNK + 300_000) { ((it * 31 + 7) and 0xFF).toByte() }
+        val bigFid = v.addFile(ByteArrayInputStream(big), "movie.mp4", "video/mp4", null)
+
+        // อ่านเฉพาะช่วงท้ายก้อนที่ 2 → ก้อนที่ 3 โดยไม่ดาวน์โหลดก้อนที่ 1
+        store.randomBytesRead = 0L
+        v.openReader(bigFid).use { r ->
+            assertEquals(big.size.toLong(), r.size)
+            val off = 2L * Vault.CHUNK - 100
+            val slice = ByteArray(500)
+            var got = 0
+            while (got < slice.size) {
+                val n = r.readAt(off + got, slice, got, slice.size - got)
+                assertTrue(n > 0)
+                got += n
+            }
+            assertArrayEquals(big.copyOfRange(off.toInt(), off.toInt() + slice.size), slice)
+        }
+        assertTrue("random-access seek should read fewer bytes than entire blob", store.randomBytesRead < big.size)
+
+        // ทดสอบภาพย่อ + แก้ไฟล์ + โฟลเดอร์ + ลบ
+        val thumb = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3, 4)
+        v.saveThumb(bigFid, thumb)
+        assertArrayEquals(thumb, v.readThumb(bigFid))
+
+        val dirId = v.createFolder("Docs", null)
+        val noteFid = v.addBytes("hello cloud".toByteArray(), "note.txt", dirId)
+        val replacedFid = v.replaceBytes(noteFid, "updated cloud".toByteArray())
+        assertEquals("updated cloud", String(v.readBytes(replacedFid)))
+
+        // ทดสอบส่งออกและนำเข้า .bsx ไปยังตู้อีกใบบนคลาวด์ (ต้องใช้ scratchDir บนเครื่อง ไม่เขียน .in.tmp ขึ้นคลาวด์)
+        val bsx = ByteArrayOutputStream()
+        v.exportShare(replacedFid, bsx, "share-pw")
+        val destStore = MemoryRemoteStore("saf|mock|cloud2")
+        val vDest = Vault(destStore, null).apply { scratchDir = scratch }
+        vDest.create("dest-pass-1234", useKeyfile = false)
+        val importedFid = vDest.importShare(ByteArrayInputStream(bsx.toByteArray()), "note.bsx", "share-pw", null)
+        assertEquals("updated cloud", String(vDest.readBytes(importedFid)))
+        assertTrue(destStore.files.keys.none { it.endsWith(".in.tmp") })
+
+        // ล็อคแล้วเปิดใหม่จาก Vault instance ใหม่
+        v.lock()
+        val v2 = Vault(store, null).apply { scratchDir = scratch }
+        v2.unlock("cloud-pass-1234")
+        assertEquals(2, v2.files().size)
+        assertEquals("updated cloud", String(v2.readBytes(replacedFid)))
+        assertArrayEquals(thumb, v2.readThumb(bigFid))
+
+        // เพิ่มอีกไฟล์แล้วลบ + สำรองลงโฟลเดอร์ในเครื่อง
+        val tempFid = v2.addBytes("temp".toByteArray(), "tmp.txt", dirId)
+        assertEquals(3, v2.files().size)
+        assertEquals(listOf(tempFid), v2.deleteMany(listOf(tempFid), emptyList()))
+        assertEquals(2, v2.files().size)
+
+        val backupParent = File(scratch, "local-backup").apply { mkdirs() }
+        val backedDir = v2.backup(backupParent)
+        val backed = Vault(backedDir, null)
+        backed.unlock("cloud-pass-1234")
+        assertEquals(2, backed.files().size)
+        assertEquals("updated cloud", String(backed.readBytes(replacedFid)))
+    }
+
+    @Test fun remoteStoreChangePasswordCrashRecoveryAndLockout() {
+        val cfg = tmp()
+        val store = MemoryRemoteStore("saf|mock|rekey")
+        val v = Vault(store, null)
+        v.create("old-pass-1234", useKeyfile = false)
+        val fid = v.addBytes("secret payload".toByteArray(), "s.txt", null)
+
+        // เปลี่ยนรหัสบน remote store (ต้องไม่พึ่ง rename ทับไฟล์เดิม)
+        v.changePassword("old-pass-1234", "new-pass-5678")
+        assertFalse(store.exists("index.enc.next"))
+        v.lock()
+
+        try { v.unlock("old-pass-1234"); fail() } catch (_: WrongPassword) {}
+        v.unlock("new-pass-5678")
+        assertEquals("secret payload", String(v.readBytes(fid)))
+
+        // จำลองไฟดับระหว่าง rekey: index.enc ยังเป็นฉบับเก่า แต่ vault.json + index.enc.next เป็นฉบับใหม่แล้ว
+        val goodIdx = store.readBytes("index.enc")
+        store.writeAtomic("index.enc.next", goodIdx)
+        store.writeAtomic("index.enc", "BSI1".toByteArray() + ByteArray(64))
+        v.lock()
+
+        val v2 = Vault(store, null)
+        v2.unlock("new-pass-5678")
+        assertFalse(store.exists("index.enc.next"))
+        assertEquals("secret payload", String(v2.readBytes(fid)))
+
+        // Lockout บน remote vault ต้องทำงานได้โดยเก็บไฟล์ไว้เฉพาะใน configDir
+        val lo = Lockout(v2, cfg)
+        val st = lo.failed()
+        assertEquals(1L, st.fails)
+        assertEquals(1L, lo.load().fails)
+        lo.succeeded()
+        assertEquals(0L, lo.load().fails)
+    }
 }
+
 

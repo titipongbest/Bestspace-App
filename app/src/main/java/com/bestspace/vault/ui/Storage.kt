@@ -360,6 +360,11 @@ sealed class Dest {
     abstract fun renameSelf(newName: String): String
     /** ปลายทางนี้อยู่ภายในโฟลเดอร์ตู้หรือเป็นตัวโฟลเดอร์ตู้เอง (ห้ามส่งออก/สำรองทับตู้) */
     abstract fun isInsideOrSame(vaultRoot: File): Boolean
+    fun isInsideOrSame(vault: Vault): Boolean {
+        vault.localRoot?.let { return isInsideOrSame(it) }
+        val safStore = vault.store as? SafVaultStore ?: return false
+        return this is Saf && safStore.containsSafUri(doc.uri)
+    }
     /** ไฟล์ที่เขียนไม่เสร็จ (เช่น ถอดรหัสล้มเหลวกลางทาง) → เขียนทับ+ลบ ไม่ทิ้งข้อมูลครึ่งๆ กลางๆ ไว้ */
     abstract fun discard(path: String)
     /** อ่านไฟล์ที่เพิ่งเขียนกลับมา (ตรวจว่าส่งออกครบถูกต้อง) */

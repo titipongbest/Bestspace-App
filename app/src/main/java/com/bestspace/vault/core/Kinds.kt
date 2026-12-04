@@ -178,12 +178,17 @@ class Lockout(vault: Vault, configDir: File) {
     private val paths: List<File>
 
     init {
-        val vid = try {
-            Crypto.hex(Crypto.sha256((vault.meta()["kdf"].asMap()["salt"].asStr() ?: throw Exception()).toByteArray())).substring(0, 16)
-        } catch (e: Exception) {
-            Crypto.hex(Crypto.sha256(vault.root.path.toByteArray())).substring(0, 16)
+        if (vault.isRemote) {
+            val vid = Crypto.hex(Crypto.sha256(vault.store.id.toByteArray())).substring(0, 16)
+            paths = listOf(File(configDir, "lockout-$vid.json"))
+        } else {
+            val vid = try {
+                Crypto.hex(Crypto.sha256((vault.meta()["kdf"].asMap()["salt"].asStr() ?: throw Exception()).toByteArray())).substring(0, 16)
+            } catch (e: Exception) {
+                Crypto.hex(Crypto.sha256(vault.root.path.toByteArray())).substring(0, 16)
+            }
+            paths = listOf(File(vault.root, "lockout.json"), File(configDir, "lockout-$vid.json"))
         }
-        paths = listOf(File(vault.root, "lockout.json"), File(configDir, "lockout-$vid.json"))
     }
 
     fun load(): State {
