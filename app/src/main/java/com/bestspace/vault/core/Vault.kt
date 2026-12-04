@@ -694,12 +694,38 @@ class Vault(val store: VaultStore, val keyDir: File?) {
 
     private fun loadIndex() {
         diskSig = null
+        var lastRaw: ByteArray? = null
         try {
-            val raw = store.readBytes("index.enc")
-            index = openIndex(raw); diskSig = sig(raw)
+            var raw = store.readBytes("index.enc")
+            lastRaw = raw
+            index = try {
+                openIndex(raw)
+            } catch (e: BadKeyTag) {
+                if (!isRemote) throw e
+                // บนคลาวด์/SAF: ลองรีเฟรชรายการไฟล์และอ่าน index.enc ซ้ำอีก 1 ครั้งกันแคชขนาดค้างหรือสตรีมขาดกลางคัน
+                try { Thread.sleep(200) } catch (_: InterruptedException) {}
+                raw = store.readBytes("index.enc")
+                lastRaw = raw
+                openIndex(raw)
+            }
+            diskSig = sig(raw)
             if (store.exists("index.enc.next")) store.delete("index.enc.next", secure = false) // เปลี่ยนรหัสค้างก่อนเขียน vault.json → ทิ้ง
         } catch (e: CorruptData) {
-            if (!store.exists("index.enc.next")) throw e
+            if (!store.exists("index.enc.next")) {
+                if (isRemote && e is BadKeyTag && lastRaw != null) {
+                    val entries = try { store.list("") } catch (_: Exception) { emptyList() }
+                    val listed = entries.firstOrNull { !it.isDir && it.name == "index.enc" }?.size ?: -1L
+                    val hasConflict = entries.any { !it.isDir && (conflictKind(it.name) == "vault" || conflictKind(it.name) == "index") }
+                    val extra = buildString {
+                        append("\n(อ่านได้ ${lastRaw.size} ไบต์")
+                        if (listed >= 0L) append(" / ขนาดบนคลาวด์ $listed ไบต์")
+                        append(" • sha=${sig(lastRaw).take(8)})")
+                        if (hasConflict) append("\nพบไฟล์ขัดแย้งจากโปรแกรมซิงก์ในโฟลเดอร์ตู้")
+                    }
+                    throw BadKeyTag("${e.message}$extra")
+                }
+                throw e
+            }
             val raw = store.readBytes("index.enc.next")
             index = openIndex(raw)                    // ไฟดับหลังเขียน vault.json → กู้ต่อ
             if (isRemote) {

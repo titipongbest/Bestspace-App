@@ -313,8 +313,56 @@ class SafVaultStore(
         return queryMeta(uri)?.size ?: 0L
     }
 
-    override fun readBytes(relPath: String): ByteArray =
-        openInput(relPath).use { it.readBytes() }
+    override fun readBytes(relPath: String): ByteArray {
+        val clean = norm(relPath)
+        val isRootMeta = isPocketCloud && !clean.contains('/')
+        var lastBytes: ByteArray? = null
+        val attempts = if (isRootMeta) 2 else 1
+        for (attempt in 0 until attempts) {
+            // สำหรับไฟล์ metadata ระดับรูท (vault.json, index.enc ฯลฯ) บน PocketCloud:
+            // สั่ง list("") เพื่อบังคับ PocketCloudDocumentsProvider รีเฟรช metaCache จากเซิร์ฟเวอร์
+            // ป้องกันแคชขนาดเก่า 2 นาทีที่ทำให้ CloudRangeProxyCallback ตัดท้ายไฟล์ index.enc
+            var expectedSize = -1L
+            if (isRootMeta) {
+                val fresh = list("").firstOrNull { !it.isDir && it.name == clean }
+                if (fresh != null) expectedSize = fresh.size
+            }
+            val uri = resolveUri(clean) ?: throw FileNotFoundException("ไม่พบไฟล์ $relPath บนคลาวด์")
+            var got: ByteArray? = null
+            if (isPocketCloud) {
+                val pfd = cr.openFileDescriptor(uri, "r")
+                    ?: throw FileNotFoundException("เปิดอ่าน $relPath บนคลาวด์ไม่ได้")
+                pfd.use { fd ->
+                    val pfdSize = fd.statSize
+                    val targetSize = when {
+                        expectedSize > 0L -> expectedSize
+                        pfdSize > 0L -> pfdSize
+                        else -> -1L
+                    }
+                    if (targetSize in 1L..(64L * 1024 * 1024)) {
+                        val out = ByteArray(targetSize.toInt())
+                        var off = 0
+                        while (off < out.size) {
+                            val n = try {
+                                Os.pread(fd.fileDescriptor, out, off, out.size - off, off.toLong())
+                            } catch (e: ErrnoException) {
+                                if (e.errno == OsConstants.EINTR) continue
+                                throw IOException("อ่านไฟล์ $relPath จากคลาวด์ไม่สำเร็จ (${e.message})", e)
+                            }
+                            if (n <= 0) break
+                            off += n
+                        }
+                        if (off == out.size) got = out
+                    }
+                }
+            }
+            val bytes = got ?: openInput(clean).use { it.readBytes() }
+            lastBytes = bytes
+            if (expectedSize <= 0L || bytes.size.toLong() == expectedSize) return bytes
+            try { Thread.sleep(150) } catch (_: InterruptedException) { break }
+        }
+        return lastBytes ?: ByteArray(0)
+    }
 
     override fun openInput(relPath: String): InputStream {
         val uri = resolveUri(relPath) ?: throw FileNotFoundException("ไม่พบไฟล์ $relPath บนคลาวด์")
