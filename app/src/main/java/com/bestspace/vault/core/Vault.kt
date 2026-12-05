@@ -397,6 +397,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
     @Volatile var indexRevision: Long = 0L
         private set
 
+    @Volatile private var cachedMeta: MutableMap<String, Any?>? = null
     val isUnlocked get() = master != null
     private fun hasValidTmpMeta(): Boolean {
         if (!store.exists("vault.json.tmp")) return false
@@ -408,7 +409,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
     fun meta(): MutableMap<String, Any?> {
         try {
             val m = Json.obj(String(store.readBytes("vault.json"), Charsets.UTF_8))
-            if (m.containsKey("master")) return m
+            if (m.containsKey("master")) { cachedMeta = m; return m }
             throw CorruptData("vault.json เสียหาย")
         } catch (e: Exception) {
             // เครื่องดับระหว่างเปลี่ยนรหัส (เขียนทับ/ลบ vault.json เดิมแล้ว แต่ยังไม่ได้ rename ไฟล์ใหม่) → กู้จาก .tmp
@@ -421,13 +422,15 @@ class Vault(val store: VaultStore, val keyDir: File?) {
                 } else if (!store.rename("vault.json.tmp", "vault.json")) {
                     throw e
                 }
+                cachedMeta = m
                 return m
             }
             throw e
         }
     }
-    fun needsKeyfile(): Boolean = try { meta().containsKey("keyfile") } catch (e: Exception) { false }
-    fun keyfileFp(): String? = try { meta()["keyfile"].asMap()["fp"].asStr() } catch (e: Exception) { null }
+    private fun quickMeta(): Map<String, Any?> = (if (isRemote) cachedMeta else null) ?: meta()
+    fun needsKeyfile(): Boolean = try { quickMeta().containsKey("keyfile") } catch (e: Exception) { false }
+    fun keyfileFp(): String? = try { quickMeta()["keyfile"].asMap()["fp"].asStr() } catch (e: Exception) { null }
 
     private fun need(): ByteArray = master ?: throw VaultException("ตู้ถูกล็อคอยู่")
 
@@ -486,6 +489,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
         if (secret != null) meta["keyfile"] = linkedMapOf("fp" to Keyfiles.fp(secret))
         val data = Json.write(meta).toByteArray(Charsets.UTF_8)
         store.writeAtomic("vault.json", data, secureReplace = secureReplace)
+        cachedMeta = meta
     }
 
     // ------------------------------------------------------------------ สร้าง / ปลดล็อค / ล็อค
@@ -564,6 +568,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
         master = null
         index = null
         diskSig = null
+        cachedMeta = null
         indexRevision++
     }
 
@@ -1177,11 +1182,13 @@ class Vault(val store: VaultStore, val keyDir: File?) {
                 j.remove(tok)
             }
         }
-        // .tmp ที่ค้างนานแล้ว (ไม่มีใครเขียนต่อ) – ข้อมูลเข้ารหัสครึ่งๆ กลางๆ
-        val cutoff = System.currentTimeMillis() - 3600_000L
-        for (f in store.list("files")) {
-            if (!f.isDir && f.name.endsWith(".tmp") && f.lastModified in 1 until cutoff) {
-                store.delete("files/${f.name}", secure = true); n++
+        // .tmp ที่ค้างนานแล้ว (ไม่มีใครเขียนต่อ) – ข้อมูลเข้ารหัสครึ่งๆ กลางๆ (บนคลาวด์ไม่สแกนโฟลเดอร์ files ทั้งหมดเพื่อไม่หน่วงตอนเปิดตู้)
+        if (!isRemote) {
+            val cutoff = System.currentTimeMillis() - 3600_000L
+            for (f in store.list("files")) {
+                if (!f.isDir && f.name.endsWith(".tmp") && f.lastModified in 1 until cutoff) {
+                    store.delete("files/${f.name}", secure = true); n++
+                }
             }
         }
         return n
@@ -1385,7 +1392,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
     fun readThumb(fid: String): ByteArray? {
         entry(fid)
         val rel = thumbRel(fid)
-        if (!store.exists(rel)) return null
+        if (!isRemote && !store.exists(rel)) return null
         val raw = try { store.readBytes(rel) } catch (_: Exception) { return null }
         if (raw.size < 32 || !raw.copyOfRange(0, 4).contentEquals(THUMB_MAGIC)) return null
         val k = fileKey(fid)

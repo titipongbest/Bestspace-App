@@ -70,7 +70,28 @@ object Media {
 
     /** ถอดรูปจากตู้ (ด้านยาวไม่เกิน maxSide) + หมุนตาม EXIF – อ่านทีละก้อนจากตู้ ไม่มีไฟล์ถอดรหัส */
     fun decodeImage(vault: Vault, fid: String, maxSide: Int): Bitmap? {
-        if (vault.entry(fid)["size"].asLong() > MAX_PREVIEW) return null
+        val sz = vault.entry(fid)["size"].asLong()
+        if (sz > MAX_PREVIEW) return null
+        // บนคลาวด์/SAF: อ่านไฟล์รูปเข้าหน่วยความจำครั้งเดียว (<= 25 MiB) แทนการอ่านซ้ำ 3 รอบ (bounds + decode + EXIF)
+        if (vault.isRemote && sz in 1L..(25L shl 20)) {
+            val raw = try { vault.readBytes(fid, 25L shl 20) } catch (_: Exception) { return null }
+            try {
+                if (sniffImage(raw) == null) return null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size,
+                    mutableOpts().apply { inSampleSize = sample }) ?: return null
+                val orient = try {
+                    ExifInterface(java.io.ByteArrayInputStream(raw)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
+                return rotate(fitLong(bmp, maxSide), orient)
+            } finally {
+                java.util.Arrays.fill(raw, 0)
+            }
+        }
         vault.openReader(fid).use { r ->
             if (sniffImage(head(r)) == null) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -148,7 +169,7 @@ object Media {
                 if (fr != null) {
                     java.util.Arrays.fill(jpeg, 0)
                     val made = fitShort(fr.first, THUMB_SHORT) to fr.second
-                    saveThumb(vault, fid, made.first, made.second, coverAt)
+                    if (!vault.isRemote) saveThumb(vault, fid, made.first, made.second, coverAt)
                     return made
                 }
             }
@@ -159,12 +180,17 @@ object Media {
         val e = vault.entry(fid)
         val name = e["name"].asStr() ?: ""
         val mime = e["mime"].asStr() ?: ""
+        val size = e["size"].asLong()
         val made: Pair<Bitmap, Double?> = when (Mime.kind(name, mime)) {
-            "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
+            "image" -> {
+                if (vault.isRemote && size > 15L * 1024 * 1024) return null
+                (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
+            }
             "video" -> videoFrame(vault, fid, coverAt)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
             else -> return null
         }
-        saveThumb(vault, fid, made.first, made.second, coverAt)
+        // บนคลาวด์/SAF: ไม่บล็อกหน้าแกลเลอรีเพื่ออัปโหลด .bst กลับเซิร์ฟเวอร์ (กันหน่วง/เซิร์ฟเวอร์อ่านอย่างเดียว) – เก็บภาพย่อใน RAM LRU แทน
+        if (!vault.isRemote) saveThumb(vault, fid, made.first, made.second, coverAt)
         return made
     }
 

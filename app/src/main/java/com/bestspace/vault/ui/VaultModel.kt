@@ -232,6 +232,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private var lockGen = 0
     private val bgWriteLock = Any()
     private val thumbGate = Semaphore(3)
+    private val remoteThumbGate = Semaphore(1)       // PocketCloud มีเธรด I/O เดียว – ยิงพร้อมกันหลายงานยิ่งช้า/ค้าง
+    private fun gateFor(v: Vault) = if (v.isRemote) remoteThumbGate else thumbGate
     private class ThumbOutcome(val value: Thumb?)
     private val thumbInFlight = ConcurrentHashMap<String, CompletableDeferred<ThumbOutcome?>>()
     private val liveBitmaps = java.util.Collections.synchronizedList(ArrayList<java.lang.ref.WeakReference<Bitmap>>())
@@ -534,7 +536,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         thumbInFlight.clear()
         val myGen = ++lockGen
         val oldVault = vault
-        if (dirtySnap != null || fakeSession) {
+        // ตู้บนคลาวด์: ห้ามเรียก lock() (synchronized) บน Main Thread – งานเบื้องหลังอาจถือ lock ระหว่างอัปโหลดนานหลายวินาที → ANR
+        if (dirtySnap != null || fakeSession || oldVault.isRemote) {
             fakeSession = false
             vault = newVault(vaultLoc)
         } else {
@@ -953,8 +956,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         gate = Gate.MAIN
         unlockMsg = null; keyMissing = false
         refreshNeedsKey()
-        syncFolderView()
-        refresh()
+        if (vault.isRemote) {
+            navigateTo(null, clearSearch = true)     // อ่านค่ามุมมองนอก Main Thread – ไม่รอ lock ของตู้บนคลาวด์
+        } else {
+            syncFolderView()
+            refresh()
+        }
     }
 
     // ================================================================== ไฟล์กุญแจ
@@ -1186,6 +1193,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val allDirs: List<Pair<Item, String>>,
         val allFiles: List<Pair<Item, String>>,
         val dirIds: Set<String>,
+        val fileById: Map<String, Item> = emptyMap(),
     )
     @Volatile private var statsCache: VaultStats? = null
     private var refreshJob: Job? = null
@@ -1237,7 +1245,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             dirsByParent.getOrPut(v.parentOf(d)) { ArrayList() }.add(item)
             allDirs.add(item to name.lowercase())
         }
-        return VaultStats(v, rev, ents.size, dirs.size, total, filesByParent, dirsByParent, allDirs, allFiles, HashSet(dirs.keys))
+        val fileById = HashMap<String, Item>(allFiles.size * 2)
+        for ((it, _) in allFiles) fileById[it.id] = it
+        return VaultStats(v, rev, ents.size, dirs.size, total, filesByParent, dirsByParent, allDirs, allFiles, HashSet(dirs.keys), fileById)
             .also { statsCache = it }
     }
 
@@ -1351,7 +1361,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun up(): Boolean {
         val f = folder ?: return false
-        val parent = synchronized(vault) { if (vault.isUnlocked) vault.parentOf(f) else null }
+        val crumbs = listing.crumbs
+        val parent = if (crumbs.size >= 2 && crumbs.last().first == f) crumbs[crumbs.size - 2].first
+            else synchronized(vault) { if (vault.isUnlocked) vault.parentOf(f) else null }
         navigateTo(parent, clearSearch = false)
         return true
     }
@@ -1499,7 +1511,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             val ours = CompletableDeferred<ThumbOutcome?>()
             if (thumbInFlight.putIfAbsent(fid, ours) != null) continue
             try {
-                val outcome = thumbGate.withPermit {
+                val outcome = gateFor(vault).withPermit {
                     val p2 = thumbPauseUntil - SystemClock.uptimeMillis()
                     if (p2 > 0L) delay(p2.coerceAtMost(400L))
                     withContext(Dispatchers.IO) {
@@ -1555,7 +1567,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val gen = lockGen
         val pause = thumbPauseUntil - SystemClock.uptimeMillis()
         if (pause > 0L) delay(pause.coerceAtMost(400L))
-        return thumbGate.withPermit {
+        return gateFor(vault).withPermit {
             withContext(Dispatchers.IO) {
                 if (gen != lockGen || !vault.isUnlocked) return@withContext null
                 val text = withBackgroundPriority { readSnippet(fid) } ?: return@withContext null
@@ -1572,7 +1584,15 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun entryOf(fid: String): Item? = synchronized(vault) {
+    fun entryOf(fid: String): Item? {
+        val v = vault
+        // อ่านจากสแนปช็อตล่าสุดก่อน (ไม่ต้องรอ lock ที่งานอัปโหลดบนคลาวด์อาจถืออยู่นาน)
+        statsCache?.takeIf { it.vault === v && it.rev == v.indexRevision && v.isUnlocked }
+            ?.fileById?.get(fid)?.let { return it }
+        return entryOfLocked(fid)
+    }
+
+    private fun entryOfLocked(fid: String): Item? = synchronized(vault) {
         if (!vault.isUnlocked) return null
         val e = vault.files()[fid]?.asMap() ?: return null
         val name = e["name"].asStr() ?: "file"; val mime = e["mime"].asStr() ?: ""

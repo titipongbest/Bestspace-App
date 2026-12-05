@@ -150,6 +150,7 @@ class SafVaultStore(
     private val pcRootId: String = if (isPocketCloud) treeDocId.substringBefore(':') else ""
     private val pcBaseRel: String = if (isPocketCloud) treeDocId.substringAfter(':').trim('/') else ""
     private val docCache = ConcurrentHashMap<String, Uri>()
+    private val missingThumbs = ConcurrentHashMap.newKeySet<String>()
 
     override val id: String = VaultLoc.encodeSaf(treeUri, subPath, displayPath)
     override val isRemote: Boolean = true
@@ -315,6 +316,8 @@ class SafVaultStore(
 
     override fun readBytes(relPath: String): ByteArray {
         val clean = norm(relPath)
+        val isThumb = clean.endsWith(".bst")
+        if (isThumb && clean in missingThumbs) throw FileNotFoundException("ไม่พบภาพย่อ $clean")
         val isRootMeta = isPocketCloud && !clean.contains('/')
         var lastBytes: ByteArray? = null
         val attempts = if (isRootMeta) 2 else 1
@@ -330,8 +333,16 @@ class SafVaultStore(
             val uri = resolveUri(clean) ?: throw FileNotFoundException("ไม่พบไฟล์ $relPath บนคลาวด์")
             var got: ByteArray? = null
             if (isPocketCloud) {
-                val pfd = cr.openFileDescriptor(uri, "r")
-                    ?: throw FileNotFoundException("เปิดอ่าน $relPath บนคลาวด์ไม่ได้")
+                val pfd = try {
+                    cr.openFileDescriptor(uri, "r")
+                        ?: throw FileNotFoundException("เปิดอ่าน $relPath บนคลาวด์ไม่ได้")
+                } catch (e: FileNotFoundException) {
+                    if (isThumb) {
+                        if (missingThumbs.size >= 4000) missingThumbs.clear()
+                        missingThumbs.add(clean)
+                    }
+                    throw e
+                }
                 pfd.use { fd ->
                     val pfdSize = fd.statSize
                     val targetSize = when {
@@ -339,7 +350,9 @@ class SafVaultStore(
                         pfdSize > 0L -> pfdSize
                         else -> -1L
                     }
-                    if (targetSize in 1L..(64L * 1024 * 1024)) {
+                    if (targetSize == 0L || (expectedSize == 0L && pfdSize <= 0L)) {
+                        got = ByteArray(0)
+                    } else if (targetSize in 1L..(64L * 1024 * 1024)) {
                         val out = ByteArray(targetSize.toInt())
                         var off = 0
                         while (off < out.size) {
@@ -405,6 +418,7 @@ class SafVaultStore(
 
     override fun <T> writeStream(relPath: String, writer: (OutputStream) -> T): T {
         val clean = norm(relPath)
+        missingThumbs.remove(clean)
         val parentRel = if (clean.contains('/')) clean.substringBeforeLast('/') else ""
         val fileName = clean.substringAfterLast('/')
         val parentUri = ensureDir(parentRel)
