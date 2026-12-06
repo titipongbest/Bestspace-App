@@ -177,7 +177,20 @@ object Media {
     /** จำกัดงานถอดรูปเต็ม/ดึงเฟรมวิดีโอบนคลาวด์พร้อมกันไม่เกิน 2 งาน เพื่อไม่ให้แย่งคิวอ่านภาพย่อ .bst ที่เร็วกว่า */
     private val remoteFallbackGate = java.util.concurrent.Semaphore(2)
 
-    fun thumb(vault: Vault, fid: String): Pair<Bitmap, Double?>? {
+    /** หยุดงานโหลดภาพย่อจากคลาวด์ชั่วคราวเมื่อผู้ใช้เปิดดูรูป/เล่นวิดีโอ เพื่อให้วิดีโอที่กดเล่นได้แบนด์วิดท์เต็ม 100% */
+    @Volatile var remoteThumbPaused: Boolean = false
+    private val activeRemoteThumbReaders =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<DecryptedReader, Boolean>())
+
+    /** ตัดการอ่านภาพย่อ/ดึงเฟรมวิดีโอพื้นหลังบนคลาวด์ที่ค้างอยู่ทันที (< 5ms) เมื่อผู้ใช้กดเปิดดูวิดีโอ */
+    fun abortRemoteThumbReads() {
+        for (r in activeRemoteThumbReaders) {
+            try { r.abort() } catch (_: Exception) {}
+        }
+    }
+
+    fun thumb(vault: Vault, fid: String, fastOnly: Boolean = false): Pair<Bitmap, Double?>? {
+        if (vault.isRemote && remoteThumbPaused && !fastOnly) return null
         val coverAt = (vault.entry(fid)["cover_at"] as? Number)?.toDouble()
         vault.readThumb(fid)?.let { jpeg ->
             val f = commentFields(readComment(jpeg))
@@ -195,6 +208,8 @@ object Media {
             java.util.Arrays.fill(jpeg, 0)
             if (b != null) return b to f["dur"]
         }
+        if (fastOnly) return null
+        if (vault.isRemote && remoteThumbPaused) return null
         val e = vault.entry(fid)
         val name = e["name"].asStr() ?: ""
         val mime = e["mime"].asStr() ?: ""
@@ -206,6 +221,7 @@ object Media {
             try { remoteFallbackGate.acquire(); true } catch (_: InterruptedException) { return null }
         } else false
         val made: Pair<Bitmap, Double?> = try {
+            if (vault.isRemote && remoteThumbPaused) return null
             when (kind) {
                 "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
                 "video" -> videoFrame(vault, fid, coverAt, budget = vault.isRemote)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
@@ -249,10 +265,14 @@ object Media {
     /** เฟรมวิดีโอ ณ เวลา atSec (null = วินาทีที่ 1 หรือเฟรมแรก) + ความยาวคลิป
      *  budget=true (ภาพย่อบนคลาวด์): จำกัดเวลา/ปริมาณที่อ่าน และขอเฟรมแบบย่อ – ไม่สตรีมวิดีโอยาวๆ ผ่านเครือข่ายเพื่อทำภาพย่อ */
     fun videoFrame(vault: Vault, fid: String, atSec: Double?, budget: Boolean = false): Pair<Bitmap, Double>? {
+        if (budget && remoteThumbPaused) return null
         val mmr = MediaMetadataRetriever()
-        val src = if (budget) VaultDataSource(vault.openReader(fid), deadlineMs = 4_000L, maxBytes = 6L shl 20)
-            else VaultDataSource(vault.openReader(fid))
+        val reader = vault.openReader(fid)
+        if (budget) activeRemoteThumbReaders.add(reader)
+        val src = if (budget) VaultDataSource(reader, deadlineMs = 4_000L, maxBytes = 6L shl 20)
+            else VaultDataSource(reader)
         try {
+            if (budget && remoteThumbPaused) { reader.abort(); return null }
             mmr.setDataSource(src)
             val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val atUs = when {
@@ -263,14 +283,15 @@ object Media {
             val opt = if (atSec != null) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
             val frame = if (budget && android.os.Build.VERSION.SDK_INT >= 27) {
                 mmr.getScaledFrameAtTime(atUs, opt, THUMB_SHORT * 2, THUMB_SHORT * 2)
-                    ?: (if (src.gaveUp) null else mmr.getScaledFrameAtTime(0, opt, THUMB_SHORT * 2, THUMB_SHORT * 2))
+                    ?: (if (src.gaveUp || remoteThumbPaused) null else mmr.getScaledFrameAtTime(0, opt, THUMB_SHORT * 2, THUMB_SHORT * 2))
             } else {
-                mmr.getFrameAtTime(atUs, opt) ?: (if (budget && src.gaveUp) null else mmr.getFrameAtTime(0))
+                mmr.getFrameAtTime(atUs, opt) ?: (if (budget && (src.gaveUp || remoteThumbPaused)) null else mmr.getFrameAtTime(0))
             } ?: return null
             return frame to durMs / 1000.0
         } catch (e: Exception) {
             return null
         } finally {
+            if (budget) activeRemoteThumbReaders.remove(reader)
             try { mmr.release() } catch (_: Exception) {}
             try { src.close() } catch (_: Exception) {}
         }

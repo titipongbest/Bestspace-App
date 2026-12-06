@@ -791,14 +791,17 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
 @Composable
 private fun VideoPoster(model: VaultModel, e: Item, onPlay: () -> Unit, onTap: () -> Unit) {
     val thumb by produceState(initialValue = model.thumbCached(e.id), e.id, model.thumbEpoch) {
-        value = model.thumb(e.id)
+        // บนคลาวด์: แสดงเฉพาะภาพปกที่มีอยู่แล้ว (.bst/แคช) ไม่สตรีมไฟล์วิดีโอ 6 MiB เพื่อทำปกก่อนกดเล่น
+        value = model.thumb(e.id, fastOnly = model.vault.isRemote)
     }
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
         val t = thumb
         if (t != null) Image(t.image, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         else Icon(iconFor(e), null, tint = Palette.Muted, modifier = Modifier.size(64.dp).offset(y = 72.dp))
-        Box(Modifier.size(88.dp).clip(CircleShape).background(Color(0x99000000)).clickable { onPlay() },
-            contentAlignment = Alignment.Center) {
+        Box(Modifier.size(88.dp).clip(CircleShape).background(Color(0x99000000)).clickable {
+            model.prioritizePlayback()
+            onPlay()
+        }, contentAlignment = Alignment.Center) {
             Icon(Icons.Filled.PlayArrow, "เล่น", tint = Color.White, modifier = Modifier.size(56.dp))
         }
     }

@@ -527,6 +527,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun lockNow(reason: String?) {
+        Media.abortRemoteThumbReads()
+        resumeBackgroundThumbs()
         val wasUnlocked = vault.isUnlocked
         val ts = textSession
         val dirtySnap = if (ts != null && ts.dirty && wasUnlocked) {
@@ -1503,6 +1505,21 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     @Volatile private var thumbPauseUntil = 0L
+    @Volatile var viewerPriority = false
+        private set
+
+    /** ให้วิดีโอ/รูปที่ผู้ใช้กดเปิดอยู่ได้แบนด์วิดท์คลาวด์เต็ม 100%: หยุดคิวภาพย่อแกลเลอรีและตัดการอ่านภาพย่อค้างอยู่ทันที */
+    fun prioritizePlayback() {
+        if (!vault.isRemote) return
+        viewerPriority = true
+        Media.remoteThumbPaused = true
+        Media.abortRemoteThumbReads()
+    }
+
+    fun resumeBackgroundThumbs() {
+        viewerPriority = false
+        Media.remoteThumbPaused = false
+    }
 
     fun openSearch() {
         thumbPauseUntil = SystemClock.uptimeMillis() + 350L
@@ -1517,7 +1534,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun thumb(fid: String): Thumb? {
+    suspend fun thumb(fid: String, fastOnly: Boolean = false): Thumb? {
         thumbRead[fid]?.let { return it }
         if (fid in thumbFailed) return null
         val gen = lockGen
@@ -1528,6 +1545,12 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 if (gen != lockGen || !v.isUnlocked) return@withContext null
                 synchronized(thumbs) { thumbs[fid] }?.let { return@withContext it }
                 if (fid in thumbFailed) return@withContext null
+                // ตู้คลาวด์: ถ้าผู้ใช้กำลังเปิดดูรูป/เล่นวิดีโอ ให้รอจนกว่าจะปิดหน้าดู (ยกเว้นมีแคชในเครื่องหรือเป็นหน้าปกวิดีโอ fastOnly)
+                val cachedLocal = v.isRemote && v.hasCachedThumb(fid)
+                if (v.isRemote && viewerPriority && !cachedLocal && !fastOnly) {
+                    delay(150L)
+                    continue
+                }
                 val pause = thumbPauseUntil - SystemClock.uptimeMillis()
                 if (pause > 0L) delay(pause.coerceAtMost(400L))
                 val existing = thumbInFlight[fid]
@@ -1540,16 +1563,21 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 val ours = CompletableDeferred<ThumbOutcome?>()
                 if (thumbInFlight.putIfAbsent(fid, ours) != null) continue
                 try {
-                    val gate = if (v.isRemote && v.hasCachedThumb(fid)) thumbGate else gateFor(v)
+                    val gate = if (cachedLocal) thumbGate else gateFor(v)
                     val outcome = gate.withPermit {
                         currentCoroutineContext().ensureActive()
+                        if (v.isRemote && viewerPriority && !cachedLocal && !fastOnly) return@withPermit null
                         val p2 = thumbPauseUntil - SystemClock.uptimeMillis()
                         if (p2 > 0L) delay(p2.coerceAtMost(400L))
                         if (gen != lockGen || !v.isUnlocked) return@withPermit ThumbOutcome(null)
                         synchronized(thumbs) { thumbs[fid] }?.let { return@withPermit ThumbOutcome(it) }
-                        val r = withBackgroundPriority { try { Media.thumb(v, fid) } catch (e: Throwable) { null } }
+                        val r = withBackgroundPriority { try { Media.thumb(v, fid, fastOnly = fastOnly) } catch (e: Throwable) { null } }
                         if (r == null) {
-                            if (v.isRemote && gen == lockGen && v.isUnlocked) {
+                            // ถ้าถูกพัก/ยกเลิกชั่วคราวเพราะผู้ใช้กดเล่นวิดีโอ ห้ามจำว่าโหลดพัง (จะได้กลับมาโหลดต่อเมื่อปิดวิดีโอ)
+                            if (v.isRemote && (viewerPriority || Media.remoteThumbPaused) && !fastOnly) {
+                                return@withPermit null
+                            }
+                            if (v.isRemote && !fastOnly && gen == lockGen && v.isUnlocked) {
                                 if (thumbFailed.size >= 2000) thumbFailed.clear()
                                 thumbFailed.add(fid)
                             }
@@ -1561,6 +1589,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                         ThumbOutcome(t)
                     }
                     ours.complete(outcome)
+                    if (outcome == null) continue
                     return@withContext outcome.value
                 } finally {
                     thumbInFlight.remove(fid, ours)
@@ -1578,7 +1607,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     /** โหลดภาพย่อล่วงหน้าแบบเบาๆ สำหรับแถวถัดไปบนตู้คลาวด์ */
     suspend fun prefetchThumb(fid: String) {
-        if (thumbRead.containsKey(fid) || fid in thumbFailed || thumbInFlight.containsKey(fid)) return
+        if (viewerPriority || thumbRead.containsKey(fid) || fid in thumbFailed || thumbInFlight.containsKey(fid)) return
         try { thumb(fid) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
     }
 
@@ -1665,6 +1694,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun openViewer(fid: String, focusText: Boolean = false) {
+        if (vault.isRemote) prioritizePlayback()
         val ids = listing.items.filter { !it.isDir }.map { it.id }.toMutableList()
         if (fid !in ids) ids.add(0, fid)
         viewer = ViewerState(ids, ids.indexOf(fid).coerceAtLeast(0), focusText)
@@ -2577,6 +2607,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             viewer = null
             fullscreen = false
             releasePlayer()
+            resumeBackgroundThumbs()
             refresh()
             return
         }
@@ -2586,6 +2617,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             viewer = null
             fullscreen = false
             releasePlayer()
+            resumeBackgroundThumbs()
             refresh()
         }
     }
