@@ -149,7 +149,10 @@ class VaultPlayer(
     private val abortReader: () -> Unit,
     val closeReader: () -> Unit,
 ) {
+    private val released = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun release() {
+        if (!released.compareAndSet(false, true)) return
         // 1) ปลดบล็อก PFD ทันทีแบบไม่รอ lock ก่อนปล่อย ExoPlayer → กดย้อนกลับไม่ค้าง/ไม่ ANR
         try { abortReader() } catch (_: Exception) {}
         // 2) ปล่อย ExoPlayer บน Main Thread (จำกัด timeout ไว้ 400ms แล้ว)

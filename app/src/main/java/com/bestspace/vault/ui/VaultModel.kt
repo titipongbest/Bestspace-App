@@ -2572,13 +2572,22 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    fun closeViewer() = flow {
-        if (!confirmLeaveText()) return@flow
-        textSession = null
-        releasePlayer()
-        viewer = null
-        fullscreen = false
-        refresh()
+    fun closeViewer() {
+        if (textSession == null) {
+            viewer = null
+            fullscreen = false
+            releasePlayer()
+            refresh()
+            return
+        }
+        flow {
+            if (!confirmLeaveText()) return@flow
+            textSession = null
+            viewer = null
+            fullscreen = false
+            releasePlayer()
+            refresh()
+        }
     }
 
     override fun onCleared() {

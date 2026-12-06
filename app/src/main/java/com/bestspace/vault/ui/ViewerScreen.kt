@@ -573,8 +573,13 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
             ) {
                 val ar = if (vw > 0 && vh > 0) (vw * par / vh).coerceIn(0.1f, 10f) else 16f / 9f
                 AndroidView(
-                    factory = { c -> TextureView(c).also { tv -> player.setVideoTextureView(tv) } },
-                    update = { tv -> player.setVideoTextureView(tv) },
+                    factory = { c -> TextureView(c).also { tv -> tv.tag = player; player.setVideoTextureView(tv) } },
+                    update = { tv ->
+                        if (tv.tag !== player) {
+                            tv.tag = player
+                            player.setVideoTextureView(tv)
+                        }
+                    },
                     modifier = Modifier.aspectRatio(ar).zoomLayer(z),
                 )
             }
