@@ -18,10 +18,25 @@ import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 /** ให้ MediaMetadataRetriever อ่านไฟล์ในตู้โดยถอดรหัสในหน่วยความจำ – ไม่มีไฟล์ถอดรหัสบนดิสก์ */
-class VaultDataSource(private val reader: DecryptedReader) : MediaDataSource() {
+class VaultDataSource(
+    private val reader: DecryptedReader,
+    private val deadlineMs: Long = 0L,       // 0 = ไม่จำกัด • บนคลาวด์: เกินเวลานี้ตอบ EOF ให้ตัวถอดวิดีโอเลิกอ่าน
+    private val maxBytes: Long = 0L,         // 0 = ไม่จำกัด • บนคลาวด์: อ่านเกินนี้ = เลิก (ไม่สตรีมทั้งคลิปเพื่อทำภาพย่อ)
+) : MediaDataSource() {
+    private val started = android.os.SystemClock.uptimeMillis()
+    @Volatile private var total = 0L
+    @Volatile var gaveUp = false
+        private set
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (size == 0) return 0
-        return reader.readAt(position, buffer, offset, size)
+        if (gaveUp) return -1
+        if ((deadlineMs > 0 && android.os.SystemClock.uptimeMillis() - started > deadlineMs) ||
+            (maxBytes > 0 && total > maxBytes)) { gaveUp = true; return -1 }
+        val n = if (deadlineMs > 0 || maxBytes > 0) {
+            try { reader.readAt(position, buffer, offset, size) } catch (_: Exception) { gaveUp = true; return -1 }
+        } else reader.readAt(position, buffer, offset, size)
+        if (n > 0) total += n
+        return n
     }
     override fun getSize(): Long = reader.size
     override fun close() = reader.close()
@@ -164,12 +179,12 @@ object Media {
         vault.readThumb(fid)?.let { jpeg ->
             val f = commentFields(readComment(jpeg))
             // ภาพปกวิดีโอที่เลือกไว้ (จากเครื่องไหนก็ได้) ไม่ตรงกับภาพย่อที่มี → สร้างใหม่จากเฟรมนั้น (ไม่ได้ = ใช้ของเดิม)
-            if (coverAt != null && (f["at"] == null || Math.abs(f["at"]!! - coverAt) > 0.05)) {
+            if (!vault.isRemote && coverAt != null && (f["at"] == null || Math.abs(f["at"]!! - coverAt) > 0.05)) {
                 val fr = try { videoFrame(vault, fid, coverAt) } catch (_: Exception) { null }
                 if (fr != null) {
                     java.util.Arrays.fill(jpeg, 0)
                     val made = fitShort(fr.first, THUMB_SHORT) to fr.second
-                    if (!vault.isRemote) saveThumb(vault, fid, made.first, made.second, coverAt)
+                    saveThumb(vault, fid, made.first, made.second, coverAt)
                     return made
                 }
             }
@@ -186,7 +201,7 @@ object Media {
                 if (vault.isRemote && size > 15L * 1024 * 1024) return null
                 (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
             }
-            "video" -> videoFrame(vault, fid, coverAt)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
+            "video" -> videoFrame(vault, fid, coverAt, budget = vault.isRemote)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
             else -> return null
         }
         // บนคลาวด์/SAF: ไม่บล็อกหน้าแกลเลอรีเพื่ออัปโหลด .bst กลับเซิร์ฟเวอร์ (กันหน่วง/เซิร์ฟเวอร์อ่านอย่างเดียว) – เก็บภาพย่อใน RAM LRU แทน
@@ -210,10 +225,12 @@ object Media {
         return Bitmap.createScaledBitmap(b, maxOf(1, Math.round(b.width * s)), maxOf(1, Math.round(b.height * s)), true)
     }
 
-    /** เฟรมวิดีโอ ณ เวลา atSec (null = วินาทีที่ 1 หรือเฟรมแรก) + ความยาวคลิป */
-    fun videoFrame(vault: Vault, fid: String, atSec: Double?): Pair<Bitmap, Double>? {
+    /** เฟรมวิดีโอ ณ เวลา atSec (null = วินาทีที่ 1 หรือเฟรมแรก) + ความยาวคลิป
+     *  budget=true (ภาพย่อบนคลาวด์): จำกัดเวลา/ปริมาณที่อ่าน และขอเฟรมแบบย่อ – ไม่สตรีมวิดีโอยาวๆ ผ่านเครือข่ายเพื่อทำภาพย่อ */
+    fun videoFrame(vault: Vault, fid: String, atSec: Double?, budget: Boolean = false): Pair<Bitmap, Double>? {
         val mmr = MediaMetadataRetriever()
-        val src = VaultDataSource(vault.openReader(fid))
+        val src = if (budget) VaultDataSource(vault.openReader(fid), deadlineMs = 4_000L, maxBytes = 6L shl 20)
+            else VaultDataSource(vault.openReader(fid))
         try {
             mmr.setDataSource(src)
             val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
@@ -222,9 +239,13 @@ object Media {
                 durMs > 3000 -> 1_000_000L
                 else -> 0L
             }
-            val frame = (if (atSec != null) mmr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                else mmr.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC))
-                ?: mmr.getFrameAtTime(0) ?: return null
+            val opt = if (atSec != null) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            val frame = if (budget && android.os.Build.VERSION.SDK_INT >= 27) {
+                mmr.getScaledFrameAtTime(atUs, opt, THUMB_SHORT * 2, THUMB_SHORT * 2)
+                    ?: (if (src.gaveUp) null else mmr.getScaledFrameAtTime(0, opt, THUMB_SHORT * 2, THUMB_SHORT * 2))
+            } else {
+                mmr.getFrameAtTime(atUs, opt) ?: (if (budget && src.gaveUp) null else mmr.getFrameAtTime(0))
+            } ?: return null
             return frame to durMs / 1000.0
         } catch (e: Exception) {
             return null

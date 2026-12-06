@@ -48,7 +48,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -243,12 +245,14 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     /** ภาพย่อที่ถอดไว้ (LRU) – จำกัดตามขนาดหน่วยความจำจริง (เดิมจำกัด 500 ภาพ ≈ 270 MB → ตู้ใหญ่เลื่อนดูแล้วแอปแครช) */
     private val thumbs = LinkedHashMap<String, Thumb>(256, 0.75f, true)
     private val thumbRead = ConcurrentHashMap<String, Thumb>()
+    private val thumbFailed = ConcurrentHashMap.newKeySet<String>()
     private var thumbBytes = 0L
     private val thumbBudget = minOf(Runtime.getRuntime().maxMemory() / 6, 96L shl 20)
     private fun thumbSize(t: Thumb) = try { t.bitmap.allocationByteCount.toLong() } catch (_: Exception) { 0L }
     private fun putThumb(fid: String, t: Thumb) = synchronized(thumbs) {
         thumbs.put(fid, t)?.let { thumbBytes -= thumbSize(it) }
         thumbRead[fid] = t
+        thumbFailed.remove(fid)
         thumbBytes += thumbSize(t)
         val iter = thumbs.entries.iterator()
         while (thumbBytes > thumbBudget && thumbs.size > 1 && iter.hasNext()) {
@@ -259,6 +263,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
     private fun clearThumbs(): List<Bitmap> = synchronized(thumbs) {
         synchronized(snippets) { snippets.clear(); snippetRead.clear() }
+        thumbFailed.clear()
         val old = thumbs.values.map { it.bitmap }; thumbs.clear(); thumbRead.clear(); thumbBytes = 0; old
     }
     private fun dropThumbsForScrypt() {
@@ -1495,42 +1500,55 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun thumb(fid: String): Thumb? {
-        synchronized(thumbs) { thumbs[fid] }?.let { return it }
+        thumbRead[fid]?.let { return it }
+        if (fid in thumbFailed) return null
         val gen = lockGen
-        while (true) {
-            if (gen != lockGen || !vault.isUnlocked) return null
-            synchronized(thumbs) { thumbs[fid] }?.let { return it }
-            val pause = thumbPauseUntil - SystemClock.uptimeMillis()
-            if (pause > 0L) delay(pause.coerceAtMost(400L))
-            val existing = thumbInFlight[fid]
-            if (existing != null) {
-                val res = try { existing.await() } catch (_: CancellationException) { null }
-                if (res != null) return res.value
-                continue
-            }
-            val ours = CompletableDeferred<ThumbOutcome?>()
-            if (thumbInFlight.putIfAbsent(fid, ours) != null) continue
-            try {
-                val outcome = gateFor(vault).withPermit {
-                    val p2 = thumbPauseUntil - SystemClock.uptimeMillis()
-                    if (p2 > 0L) delay(p2.coerceAtMost(400L))
-                    withContext(Dispatchers.IO) {
-                        if (gen != lockGen || !vault.isUnlocked) return@withContext ThumbOutcome(null)
-                        synchronized(thumbs) { thumbs[fid] }?.let { return@withContext ThumbOutcome(it) }
-                        val r = withBackgroundPriority { try { Media.thumb(vault, fid) } catch (e: Throwable) { null } }
-                            ?: return@withContext ThumbOutcome(null)
-                        if (gen != lockGen) { Media.wipeBitmap(r.first); return@withContext ThumbOutcome(null) }
+        val v = vault
+        return withContext(Dispatchers.IO) {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (gen != lockGen || !v.isUnlocked) return@withContext null
+                synchronized(thumbs) { thumbs[fid] }?.let { return@withContext it }
+                if (fid in thumbFailed) return@withContext null
+                val pause = thumbPauseUntil - SystemClock.uptimeMillis()
+                if (pause > 0L) delay(pause.coerceAtMost(400L))
+                val existing = thumbInFlight[fid]
+                if (existing != null) {
+                    // ห้ามกลืน CancellationException – ถ้า tile ถูกยกเลิกขณะรอ ต้องออกทันที (ไม่งั้นวนลูปไม่จบ → ANR)
+                    val res = existing.await()
+                    if (res != null) return@withContext res.value
+                    continue
+                }
+                val ours = CompletableDeferred<ThumbOutcome?>()
+                if (thumbInFlight.putIfAbsent(fid, ours) != null) continue
+                try {
+                    val outcome = gateFor(v).withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val p2 = thumbPauseUntil - SystemClock.uptimeMillis()
+                        if (p2 > 0L) delay(p2.coerceAtMost(400L))
+                        if (gen != lockGen || !v.isUnlocked) return@withPermit ThumbOutcome(null)
+                        synchronized(thumbs) { thumbs[fid] }?.let { return@withPermit ThumbOutcome(it) }
+                        val r = withBackgroundPriority { try { Media.thumb(v, fid) } catch (e: Throwable) { null } }
+                        if (r == null) {
+                            if (v.isRemote && gen == lockGen && v.isUnlocked) {
+                                if (thumbFailed.size >= 2000) thumbFailed.clear()
+                                thumbFailed.add(fid)
+                            }
+                            return@withPermit ThumbOutcome(null)
+                        }
+                        if (gen != lockGen) { Media.wipeBitmap(r.first); return@withPermit ThumbOutcome(null) }
                         val t = Thumb(r.first.asImageBitmap(), r.first, r.second)
                         putThumb(fid, t)
                         ThumbOutcome(t)
                     }
+                    ours.complete(outcome)
+                    return@withContext outcome.value
+                } finally {
+                    thumbInFlight.remove(fid, ours)
+                    if (!ours.isCompleted) ours.complete(null)
                 }
-                ours.complete(outcome)
-                return outcome.value
-            } finally {
-                thumbInFlight.remove(fid, ours)
-                if (!ours.isCompleted) ours.complete(null)
             }
+            @Suppress("UNREACHABLE_CODE") null
         }
     }
 
@@ -1580,6 +1598,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private fun dropThumb(fid: String) {
         synchronized(thumbs) {
             thumbRead.remove(fid)
+            thumbFailed.remove(fid)
             thumbs.remove(fid)?.let { thumbBytes -= thumbSize(it) }
         }
     }

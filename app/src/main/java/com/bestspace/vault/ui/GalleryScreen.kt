@@ -542,7 +542,11 @@ private fun Tile(
         if (thumbId == null) { value = null; return@produceState }
         val cached = model.thumbCached(thumbId)
         if (cached != null) { value = cached; return@produceState }
-        if (isScrolling()) delay(45)
+        if (model.vault.isRemote) {
+            while (isScrolling()) delay(100)
+        } else if (isScrolling()) {
+            delay(45)
+        }
         value = model.thumb(thumbId)
     }
     Column(Modifier.combinedClickable(onClick = onClick)) {

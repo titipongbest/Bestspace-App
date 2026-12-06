@@ -350,7 +350,11 @@ class SafVaultStore(
                         pfdSize > 0L -> pfdSize
                         else -> -1L
                     }
-                    if (targetSize == 0L || (expectedSize == 0L && pfdSize <= 0L)) {
+                    if (targetSize == 0L || (expectedSize <= 0L && pfdSize == 0L)) {
+                        if (isThumb) {
+                            if (missingThumbs.size >= 4000) missingThumbs.clear()
+                            missingThumbs.add(clean)
+                        }
                         got = ByteArray(0)
                     } else if (targetSize in 1L..(64L * 1024 * 1024)) {
                         val out = ByteArray(targetSize.toInt())
