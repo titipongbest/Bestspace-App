@@ -171,7 +171,7 @@ class RealUseTest {
     private fun answer(a: Ask<*>) {
         val r = a.result as CompletableDeferred<Any?>
         when (a) {
-            is AskConfirm -> { asked.add("ยืนยัน: ${a.title}"); r.complete(a.title != "สำรองไฟล์กุญแจ") }
+            is AskConfirm -> { asked.add("ยืนยัน: ${a.title}"); r.complete(a.title != "สำรองไฟล์กุญแจ" && a.title != "ส่งออกสำเร็จ") }
             is AskChoice -> { asked.add("เลือก: ${a.title}"); r.complete(a.title == "ลบต้นฉบับ?") }
             is AskInput -> { asked.add("กรอก: ${a.title}"); r.complete(if (a.password) "share-pass-777" else "note_${M}N.txt") }
             is AskShareMode -> r.complete("folder")
