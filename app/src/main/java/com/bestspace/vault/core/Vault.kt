@@ -371,6 +371,16 @@ class Vault(val store: VaultStore, val keyDir: File?) {
                 if (!tmp.renameTo(f)) throw VaultException("บันทึก ${f.name} ไม่สำเร็จ")
             }
         }
+        private const val MAX_THUMB_CACHE_BYTES = 48L shl 20
+        private const val TARGET_THUMB_CACHE_BYTES = 36L shl 20
+
+        /** ล้างแคชภาพย่อที่เข้ารหัสไว้ในเครื่อง (ใช้เมื่อผู้ใช้สั่งล้างแคช) */
+        fun clearThumbCache(dir: File?) {
+            if (dir == null || !dir.exists()) return
+            try {
+                dir.walkBottomUp().forEach { f -> if (f != dir) f.delete() }
+            } catch (_: Exception) {}
+        }
     }
 
     val root: File get() = store.localRoot ?: File(store.id)
@@ -388,6 +398,13 @@ class Vault(val store: VaultStore, val keyDir: File?) {
     var device: String? = null
     /** โฟลเดอร์ชั่วคราวในเครื่อง (ใช้ตอนนำเข้า .bsx เมื่อตู้อยู่บนคลาวด์/SAF) */
     var scratchDir: File? = null
+    /** แคชภาพย่อแบบเข้ารหัส (.bst) ในเครื่องสำหรับตู้คลาวด์ – เก็บเฉพาะข้อมูลที่เข้ารหัส AES-256-GCM แล้วเท่านั้น */
+    var thumbCacheDir: File? = null
+    private val vaultCacheKey: String by lazy {
+        Crypto.hex(Crypto.sha256(store.id.toByteArray(Charsets.UTF_8))).substring(0, 16)
+    }
+    private val cachedThumbNames = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val thumbCacheWrites = java.util.concurrent.atomic.AtomicInteger(0)
     /** บันทึกงานที่ค้าง (แอปตั้งให้) – ถูกขัดจังหวะกลางการนำเข้า ครั้งหน้าเก็บกวาดให้ */
     var journal: Journal? = null
     /** ตรวจตู้ถูกย้อนเวอร์ชัน (แอปตั้งให้) • rollback = (รุ่นบนดิสก์, รุ่นที่เคยเห็น) หลังปลดล็อค */
@@ -1147,6 +1164,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
             progress?.invoke("ลบ ${i + 1}/${gone.size}")
             store.delete(blobRel(fid), secure = true)
             store.delete(thumbRel(fid), secure = true)
+            evictCachedThumb(fid)
         }
         return gone
     }
@@ -1309,6 +1327,7 @@ class Vault(val store: VaultStore, val keyDir: File?) {
         }
         store.delete(blobRel(fid), secure = true)
         store.delete(thumbRel(fid), secure = true)
+        evictCachedThumb(fid)
         return nid
     }
 
@@ -1389,25 +1408,135 @@ class Vault(val store: VaultStore, val keyDir: File?) {
     }
 
     // ------------------------------------------------------------------ ภาพย่อ (.bst)
-    fun readThumb(fid: String): ByteArray? {
-        entry(fid)
-        val rel = thumbRel(fid)
-        if (!isRemote && !store.exists(rel)) return null
-        val raw = try { store.readBytes(rel) } catch (_: Exception) { return null }
+    private fun thumbCacheSubdir(): File? = thumbCacheDir?.let { File(it, vaultCacheKey) }
+
+    private fun thumbCacheName(fid: String): String =
+        Crypto.hex(Crypto.sha256("$vaultCacheKey|$fid".toByteArray(Charsets.UTF_8))).substring(0, 32) + ".enc"
+
+    private fun thumbCacheFile(fid: String): File? = thumbCacheSubdir()?.let { File(it, thumbCacheName(fid)) }
+
+    /** สแกนรายชื่อไฟล์แคชภาพย่อที่เข้ารหัสไว้ในเครื่อง (เรียกบน IO thread หลังปลดล็อคตู้คลาวด์) */
+    fun warmThumbCacheIndex() {
+        if (!isRemote) return
+        val dir = thumbCacheSubdir() ?: return
+        val names = try { dir.list() } catch (_: Exception) { null } ?: return
+        for (n in names) if (n.endsWith(".enc")) cachedThumbNames.add(n)
+    }
+
+    /** ตรวจแบบไม่แตะดิสก์ว่ามีภาพย่อที่เข้ารหัสแคชไว้ในเครื่องแล้วหรือไม่ */
+    fun hasCachedThumb(fid: String): Boolean =
+        isRemote && thumbCacheDir != null && thumbCacheName(fid) in cachedThumbNames
+
+    fun evictCachedThumb(fid: String) {
+        if (!isRemote) return
+        val name = thumbCacheName(fid)
+        cachedThumbNames.remove(name)
+        try { thumbCacheSubdir()?.let { File(it, name).delete() } } catch (_: Exception) {}
+    }
+
+    private fun decryptThumbRaw(fid: String, raw: ByteArray): ByteArray? {
         if (raw.size < 32 || !raw.copyOfRange(0, 4).contentEquals(THUMB_MAGIC)) return null
         val k = fileKey(fid)
         return try { Crypto.gcmDecrypt(k, raw.copyOfRange(4, 16), raw.copyOfRange(16, raw.size), THUMB_MAGIC + Crypto.unhex(fid)) }
         catch (e: Crypto.BadTag) { null } finally { Crypto.wipe(k) }
     }
 
-    fun saveThumb(fid: String, jpeg: ByteArray) {
+    private fun encryptThumbRaw(fid: String, jpeg: ByteArray): ByteArray {
         val k = fileKey(fid)
         val nonce = Crypto.random(12)
         val ct = try { Crypto.gcmEncrypt(k, nonce, jpeg, THUMB_MAGIC + Crypto.unhex(fid)) } finally { Crypto.wipe(k) }
+        return THUMB_MAGIC + nonce + ct
+    }
+
+    private fun writeEncryptedThumbCache(fid: String, encryptedBst: ByteArray) {
+        if (!isRemote) return
+        val dir = thumbCacheSubdir() ?: return
+        try {
+            if (!dir.exists()) dir.mkdirs()
+            val name = thumbCacheName(fid)
+            val dst = File(dir, name)
+            val tmp = File(dir, "$name.${Thread.currentThread().id}.tmp")
+            FileOutputStream(tmp).use { it.write(encryptedBst) }
+            if (!tmp.renameTo(dst)) {
+                dst.delete()
+                if (!tmp.renameTo(dst)) { tmp.delete(); return }
+            }
+            cachedThumbNames.add(name)
+            if (thumbCacheWrites.incrementAndGet() and 31 == 0) trimThumbCache()
+        } catch (_: Exception) {}
+    }
+
+    private fun trimThumbCache() {
+        val rootDir = thumbCacheDir ?: return
+        try {
+            val all = ArrayList<File>()
+            var total = 0L
+            rootDir.walkTopDown().forEach { f ->
+                if (f.isFile && f.name.endsWith(".enc")) {
+                    all.add(f)
+                    total += f.length()
+                }
+            }
+            if (total <= MAX_THUMB_CACHE_BYTES) return
+            all.sortBy { it.lastModified() }
+            for (f in all) {
+                if (total <= TARGET_THUMB_CACHE_BYTES) break
+                val len = f.length()
+                if (f.delete()) {
+                    total -= len
+                    if (f.parentFile?.name == vaultCacheKey) cachedThumbNames.remove(f.name)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun readThumb(fid: String): ByteArray? {
+        entry(fid)
+        if (isRemote) {
+            val cf = thumbCacheFile(fid)
+            if (cf != null && cf.isFile) {
+                val cachedRaw = try { cf.readBytes() } catch (_: Exception) { null }
+                if (cachedRaw != null) {
+                    val jpeg = decryptThumbRaw(fid, cachedRaw)
+                    if (jpeg != null) {
+                        cachedThumbNames.add(cf.name)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - cf.lastModified() > 60_000L) try { cf.setLastModified(nowMs) } catch (_: Exception) {}
+                        return jpeg
+                    }
+                    try { cf.delete() } catch (_: Exception) {}
+                    cachedThumbNames.remove(cf.name)
+                }
+            }
+        }
         val rel = thumbRel(fid)
-        store.writeAtomic(rel, THUMB_MAGIC + nonce + ct)
+        if (!isRemote && !store.exists(rel)) return null
+        val raw = try { store.readBytes(rel) } catch (_: Exception) { return null }
+        val jpeg = decryptThumbRaw(fid, raw) ?: return null
+        if (isRemote) writeEncryptedThumbCache(fid, raw)
+        return jpeg
+    }
+
+    /** เข้ารหัสภาพย่อที่สร้างใหม่ (.bst รูปแบบเดียวกับในตู้) แล้วเก็บลงแคชในเครื่องเท่านั้น – ไม่อัปโหลดกลับคลาวด์ */
+    fun cacheLocalThumb(fid: String, jpeg: ByteArray) {
+        if (!isRemote || thumbCacheDir == null) return
+        try {
+            val enc = encryptThumbRaw(fid, jpeg)
+            writeEncryptedThumbCache(fid, enc)
+        } catch (_: Exception) {}
+    }
+
+    fun saveThumb(fid: String, jpeg: ByteArray) {
+        val enc = encryptThumbRaw(fid, jpeg)
+        val rel = thumbRel(fid)
+        store.writeAtomic(rel, enc)
         val still = synchronized(this) { index?.let { files().containsKey(fid) } ?: false }
-        if (!still) store.delete(rel, secure = true)               // ถูกลบระหว่างสร้าง
+        if (!still) {
+            store.delete(rel, secure = true)               // ถูกลบระหว่างสร้าง
+            evictCachedThumb(fid)
+        } else if (isRemote) {
+            writeEncryptedThumbCache(fid, enc)
+        }
     }
 
     // ------------------------------------------------------------------ แชร์ (.bsx): ไฟล์เข้ารหัสเดี่ยว ใช้รหัสแชร์แยก

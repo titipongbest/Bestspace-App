@@ -196,6 +196,19 @@ fun GalleryScreen(model: VaultModel) {
             delay(16)
         }
     }
+    // ตู้บนคลาวด์: หลังหยุดเลื่อน + โหลดหน้าจอปัจจุบันไปแล้วสักครู่ ค่อยๆ โหลดแถวถัดไปล่วงหน้า (เลื่อนลงแล้วขึ้นทันที)
+    LaunchedEffect(items, grid, grid.isScrollInProgress, model.vault.isRemote, model.thumbEpoch) {
+        if (!model.vault.isRemote || grid.isScrollInProgress || items.isEmpty()) return@LaunchedEffect
+        delay(220)
+        val lastVis = grid.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
+        if (lastVis < 0) return@LaunchedEffect
+        val end = minOf(items.size, lastVis + 1 + model.columns * 3)
+        for (i in (lastVis + 1) until end) {
+            val it = items[i]
+            val tid = if (it.isDir) it.cover else if (it.media) it.id else null
+            if (tid != null) model.prefetchThumb(tid)
+        }
+    }
     BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null)) {
         when {
             sel.isNotEmpty() -> sel.clear()
@@ -542,8 +555,8 @@ private fun Tile(
         if (thumbId == null) { value = null; return@produceState }
         val cached = model.thumbCached(thumbId)
         if (cached != null) { value = cached; return@produceState }
-        if (model.vault.isRemote) {
-            while (isScrolling()) delay(100)
+        if (model.vault.isRemote && !model.hasLocalThumb(thumbId)) {
+            while (isScrolling()) delay(50)
         } else if (isScrolling()) {
             delay(45)
         }

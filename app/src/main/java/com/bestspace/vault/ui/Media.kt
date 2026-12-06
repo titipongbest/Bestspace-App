@@ -174,6 +174,9 @@ object Media {
         c?.split(';')?.mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1].toDoubleOrNull() } }
             ?.filter { it.second != null }?.associate { it.first to it.second!! } ?: emptyMap()
 
+    /** จำกัดงานถอดรูปเต็ม/ดึงเฟรมวิดีโอบนคลาวด์พร้อมกันไม่เกิน 2 งาน เพื่อไม่ให้แย่งคิวอ่านภาพย่อ .bst ที่เร็วกว่า */
+    private val remoteFallbackGate = java.util.concurrent.Semaphore(2)
+
     fun thumb(vault: Vault, fid: String): Pair<Bitmap, Double?>? {
         val coverAt = (vault.entry(fid)["cover_at"] as? Number)?.toDouble()
         vault.readThumb(fid)?.let { jpeg ->
@@ -196,17 +199,35 @@ object Media {
         val name = e["name"].asStr() ?: ""
         val mime = e["mime"].asStr() ?: ""
         val size = e["size"].asLong()
-        val made: Pair<Bitmap, Double?> = when (Mime.kind(name, mime)) {
-            "image" -> {
-                if (vault.isRemote && size > 15L * 1024 * 1024) return null
-                (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
+        val kind = Mime.kind(name, mime)
+        if (kind != "image" && kind != "video") return null
+        if (vault.isRemote && kind == "image" && size > 15L * 1024 * 1024) return null
+        val acquired = if (vault.isRemote) {
+            try { remoteFallbackGate.acquire(); true } catch (_: InterruptedException) { return null }
+        } else false
+        val made: Pair<Bitmap, Double?> = try {
+            when (kind) {
+                "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
+                "video" -> videoFrame(vault, fid, coverAt, budget = vault.isRemote)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
+                else -> return null
             }
-            "video" -> videoFrame(vault, fid, coverAt, budget = vault.isRemote)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
-            else -> return null
+        } finally {
+            if (acquired) remoteFallbackGate.release()
         }
-        // บนคลาวด์/SAF: ไม่บล็อกหน้าแกลเลอรีเพื่ออัปโหลด .bst กลับเซิร์ฟเวอร์ (กันหน่วง/เซิร์ฟเวอร์อ่านอย่างเดียว) – เก็บภาพย่อใน RAM LRU แทน
-        if (!vault.isRemote) saveThumb(vault, fid, made.first, made.second, coverAt)
+        // บนคลาวด์/SAF: เข้ารหัสภาพย่อ (.bst) เก็บแคชเฉพาะในเครื่อง (ไม่อัปโหลดกลับเซิร์ฟเวอร์) → เปิดซ้ำ/เลื่อนกลับมาขึ้นทันที
+        if (vault.isRemote) cacheThumbLocally(vault, fid, made.first, made.second, coverAt)
+        else saveThumb(vault, fid, made.first, made.second, coverAt)
         return made
+    }
+
+    private fun cacheThumbLocally(vault: Vault, fid: String, b: Bitmap, dur: Double?, at: Double? = null) {
+        val small = fitShortCopy(b)
+        val c = listOfNotNull(dur?.let { "dur=" + String.format(Locale.US, "%.2f", it) },
+            at?.let { "at=" + String.format(Locale.US, "%.2f", it) }).joinToString(";").ifEmpty { null }
+        val jpeg = encodeJpeg(small, c)
+        if (small !== b) wipeBitmap(small)
+        try { vault.cacheLocalThumb(fid, jpeg) } catch (_: Exception) {}
+        java.util.Arrays.fill(jpeg, 0)
     }
 
     fun saveThumb(vault: Vault, fid: String, b: Bitmap, dur: Double?, at: Double? = null) {

@@ -692,6 +692,53 @@ class VaultTest {
         lo.succeeded()
         assertEquals(0L, lo.load().fails)
     }
+
+    @Test fun remoteEncryptedThumbCacheWorksWithoutPlaintextOnDisk() {
+        val cacheDir = tmp()
+        val store = MemoryRemoteStore("saf|mock|rthumb")
+        val v = Vault(store, null).apply { thumbCacheDir = cacheDir }
+        v.create("thumb-pass-1234", useKeyfile = false)
+        val fid1 = v.addBytes("video-bytes".toByteArray(), "clip1.mp4", null)
+        val fid2 = v.addBytes("video-bytes-2".toByteArray(), "clip2.mp4", null)
+        val jpeg1 = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()) + "PLAINTEXT_THUMB_ONE".toByteArray()
+        val jpeg2 = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()) + "PLAINTEXT_THUMB_TWO".toByteArray()
+
+        // กรณี 1: .bst อยู่บนคลาวด์ → readThumb ดาวน์โหลดแล้วเก็บเฉพาะ ciphertext ลงแคชในเครื่อง
+        v.saveThumb(fid1, jpeg1)
+        assertArrayEquals(jpeg1, v.readThumb(fid1))
+        assertTrue(v.hasCachedThumb(fid1))
+
+        // ตรวจว่าไฟล์บนดิสก์ไม่มี plaintext JPEG และขึ้นต้นด้วย BST1 (เข้ารหัส AES-256-GCM)
+        val cachedFiles = cacheDir.walkTopDown().filter { it.isFile && it.name.endsWith(".enc") }.toList()
+        assertEquals(1, cachedFiles.size)
+        val onDisk = cachedFiles[0].readBytes()
+        assertEquals("BST1", String(onDisk.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertFalse(String(onDisk, Charsets.ISO_8859_1).contains("PLAINTEXT_THUMB_ONE"))
+
+        // กรณี 2: cacheLocalThumb (สร้างภาพย่อจากวิดีโอโดยไม่อัปโหลดกลับคลาวด์)
+        v.cacheLocalThumb(fid2, jpeg2)
+        assertFalse(store.exists("files/$fid2.bst"))
+        assertTrue(v.hasCachedThumb(fid2))
+
+        // ลบ .bst ของ fid1 ออกจาก remote store แล้วเปิดตู้ใหม่ → ต้องอ่านได้จากแคชเข้ารหัสในเครื่องทันที (0 network)
+        store.delete("files/$fid1.bst", secure = false)
+        v.lock()
+        val v2 = Vault(store, null).apply { thumbCacheDir = cacheDir }
+        v2.unlock("thumb-pass-1234")
+        v2.warmThumbCacheIndex()
+        assertTrue(v2.hasCachedThumb(fid1))
+        assertTrue(v2.hasCachedThumb(fid2))
+        assertArrayEquals(jpeg1, v2.readThumb(fid1))
+        assertArrayEquals(jpeg2, v2.readThumb(fid2))
+
+        // evict + clearThumbCache ต้องลบไฟล์แคชออกหมด
+        v2.evictCachedThumb(fid1)
+        assertFalse(v2.hasCachedThumb(fid1))
+        assertNull(v2.readThumb(fid1))
+
+        Vault.clearThumbCache(cacheDir)
+        assertEquals(0, cacheDir.walkTopDown().count { it.isFile })
+    }
 }
 
 

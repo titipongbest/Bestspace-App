@@ -234,7 +234,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     private var lockGen = 0
     private val bgWriteLock = Any()
     private val thumbGate = Semaphore(3)
-    private val remoteThumbGate = Semaphore(1)       // PocketCloud มีเธรด I/O เดียว – ยิงพร้อมกันหลายงานยิ่งช้า/ค้าง
+    private val remoteThumbGate = Semaphore(4)       // พาเรลเลล 4 คิวสำหรับ .bst บน PocketCloud (งานถอดวิดีโอจำกัดแยกใน Media = 2)
     private fun gateFor(v: Vault) = if (v.isRemote) remoteThumbGate else thumbGate
     private class ThumbOutcome(val value: Thumb?)
     private val thumbInFlight = ConcurrentHashMap<String, CompletableDeferred<ThumbOutcome?>>()
@@ -301,6 +301,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     val openDir get() = File(app.cacheDir, "open")
     val shareDir get() = File(app.cacheDir, "share")
+    val rthumbDir get() = File(app.cacheDir, "rthumb")
 
     init {
         if (prefs.contains("sort") || prefs.contains("columns")) {
@@ -334,6 +335,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         return v.also {
             it.device = deviceId; it.journal = journal; it.keyLocator = ::locateKey; it.genStore = gens
             it.scratchDir = File(app.cacheDir, "vault_scratch")
+            it.thumbCacheDir = rthumbDir
         }
     }
 
@@ -963,6 +965,15 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refreshNeedsKey()
         if (vault.isRemote) {
             navigateTo(null, clearSearch = true)     // อ่านค่ามุมมองนอก Main Thread – ไม่รอ lock ของตู้บนคลาวด์
+            val v = vault
+            val gen = lockGen
+            viewModelScope.launch(Dispatchers.IO) {
+                try { v.warmThumbCacheIndex() } catch (_: Exception) {}
+                if (gen == lockGen && v.isUnlocked) {
+                    val count = try { synchronized(v) { if (v.isUnlocked) v.files().size else Int.MAX_VALUE } } catch (_: Exception) { Int.MAX_VALUE }
+                    try { (v.store as? SafVaultStore)?.warmFilesCache(count) } catch (_: Exception) {}
+                }
+            }
         } else {
             syncFolderView()
             refresh()
@@ -1522,7 +1533,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 val ours = CompletableDeferred<ThumbOutcome?>()
                 if (thumbInFlight.putIfAbsent(fid, ours) != null) continue
                 try {
-                    val outcome = gateFor(v).withPermit {
+                    val gate = if (v.isRemote && v.hasCachedThumb(fid)) thumbGate else gateFor(v)
+                    val outcome = gate.withPermit {
                         currentCoroutineContext().ensureActive()
                         val p2 = thumbPauseUntil - SystemClock.uptimeMillis()
                         if (p2 > 0L) delay(p2.coerceAtMost(400L))
@@ -1553,6 +1565,15 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun thumbCached(fid: String): Thumb? = thumbRead[fid]
+
+    /** มีภาพย่ออยู่ใน RAM หรือแคชแบบเข้ารหัสบนเครื่องแล้ว → แสดงทันทีไม่ต้องรอหยุดเลื่อน/ไม่ต้องต่อคิวคลาวด์ */
+    fun hasLocalThumb(fid: String): Boolean = thumbRead.containsKey(fid) || vault.hasCachedThumb(fid)
+
+    /** โหลดภาพย่อล่วงหน้าแบบเบาๆ สำหรับแถวถัดไปบนตู้คลาวด์ */
+    suspend fun prefetchThumb(fid: String) {
+        if (thumbRead.containsKey(fid) || fid in thumbFailed || thumbInFlight.containsKey(fid)) return
+        try { thumb(fid) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+    }
 
     fun snippetCached(fid: String): String? = snippetRead[fid]
 
@@ -1601,6 +1622,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             thumbFailed.remove(fid)
             thumbs.remove(fid)?.let { thumbBytes -= thumbSize(it) }
         }
+        vault.evictCachedThumb(fid)
     }
 
     fun entryOf(fid: String): Item? {
@@ -2416,8 +2438,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         }
         if ("tmp" in opts) clearClipboard(true)
         task("กำลังล้าง…") {
-            if ("tmp" in opts) { wipeTemp(); report.add("ไฟล์ชั่วคราว (เปิดด้วยแอปอื่น / .bsx ที่แชร์) + คลิปบอร์ด: ล้างแล้ว") }
-            if ("mem" in opts) { System.gc(); report.add("หน่วยความจำ: ล้างภาพย่อ/รูปที่ถอดรหัสแล้ว") }
+            if ("tmp" in opts) { wipeTemp(); Vault.clearThumbCache(rthumbDir); report.add("ไฟล์ชั่วคราว (เปิดด้วยแอปอื่น / .bsx ที่แชร์ / แคชภาพย่อคลาวด์) + คลิปบอร์ด: ล้างแล้ว") }
+            if ("mem" in opts) { Vault.clearThumbCache(rthumbDir); System.gc(); report.add("หน่วยความจำ: ล้างภาพย่อ/รูปที่ถอดรหัสแล้ว") }
             if ("ghosts" in opts) report.add("รายการไฟล์/โฟลเดอร์ที่ลบแล้วแต่ค้างในแอป Files ของระบบ: ลบ ${Storage.forgetMissingMedia(app)} รายการ")
             if ("systhumbs" in opts) report.add("ภาพย่อของระบบ (.thumbnails): เขียนทับ+ลบ ${Storage.wipeAllSystemThumbs()} ไฟล์")
         }

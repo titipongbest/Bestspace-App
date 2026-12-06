@@ -151,10 +151,46 @@ class SafVaultStore(
     private val pcBaseRel: String = if (isPocketCloud) treeDocId.substringAfter(':').trim('/') else ""
     private val docCache = ConcurrentHashMap<String, Uri>()
     private val missingThumbs = ConcurrentHashMap.newKeySet<String>()
+    private val warmLock = Any()
+    @Volatile private var filesWarmedAtMs: Long = 0L
+    @Volatile private var knownThumbs: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val knownSizes = ConcurrentHashMap<String, Long>()
 
     override val id: String = VaultLoc.encodeSaf(treeUri, subPath, displayPath)
     override val isRemote: Boolean = true
     override val localRoot: File? = null
+
+    private fun isFilesWarmed(): Boolean =
+        filesWarmedAtMs > 0L && (System.currentTimeMillis() - filesWarmedAtMs) < 90_000L
+
+    /**
+     * สแกนโฟลเดอร์ files/ บน PocketCloud เพียง 1 ครั้ง (เฉพาะเมื่อจำนวนไฟล์ <= 3500 เพื่อไม่ให้เกินแคช 8,000 ของ PocketCloud)
+     * ประโยชน์ 2 ต่อ:
+     * 1) เติม metaCache ของ PocketCloudDocumentsProvider → openFileDescriptor ไม่ต้องยิง HEAD ทุกไฟล์ (เร็วขึ้น ~2 เท่า)
+     * 2) รู้ทันทีว่าไฟล์ไหนไม่มี .bst → ข้ามไปถอดรูป/วิดีโอเลยไม่ต้องเสียรอบเครือข่าย
+     */
+    fun warmFilesCache(expectedVaultFiles: Int) {
+        if (!isPocketCloud || expectedVaultFiles > 3500) return
+        if (isFilesWarmed()) return
+        synchronized(warmLock) {
+            if (isFilesWarmed()) return
+            val entries = try { list("files") } catch (_: Exception) { return }
+            if (entries.isEmpty()) return
+            val thumbs = ConcurrentHashMap.newKeySet<String>()
+            val sizes = HashMap<String, Long>(entries.size * 2)
+            for (e in entries) {
+                if (e.isDir) continue
+                val rel = "files/${e.name}"
+                if (e.size > 0L) sizes[rel] = e.size
+                if (e.name.endsWith(".bst") && e.size >= 32L) thumbs.add(rel)
+            }
+            knownThumbs = thumbs
+            knownSizes.clear()
+            knownSizes.putAll(sizes)
+            missingThumbs.clear()
+            filesWarmedAtMs = System.currentTimeMillis()
+        }
+    }
 
     private data class DocMeta(val uri: Uri, val size: Long, val lastModified: Long, val isDir: Boolean, val flags: Int)
 
@@ -317,7 +353,10 @@ class SafVaultStore(
     override fun readBytes(relPath: String): ByteArray {
         val clean = norm(relPath)
         val isThumb = clean.endsWith(".bst")
-        if (isThumb && clean in missingThumbs) throw FileNotFoundException("ไม่พบภาพย่อ $clean")
+        if (isThumb) {
+            if (clean in missingThumbs) throw FileNotFoundException("ไม่พบภาพย่อ $clean")
+            if (isFilesWarmed() && clean !in knownThumbs) throw FileNotFoundException("ไม่พบภาพย่อ $clean")
+        }
         val isRootMeta = isPocketCloud && !clean.contains('/')
         var lastBytes: ByteArray? = null
         val attempts = if (isRootMeta) 2 else 1
@@ -329,6 +368,8 @@ class SafVaultStore(
             if (isRootMeta) {
                 val fresh = list("").firstOrNull { !it.isDir && it.name == clean }
                 if (fresh != null) expectedSize = fresh.size
+            } else if (isPocketCloud && isFilesWarmed()) {
+                knownSizes[clean]?.takeIf { it > 0L }?.let { expectedSize = it }
             }
             val uri = resolveUri(clean) ?: throw FileNotFoundException("ไม่พบไฟล์ $relPath บนคลาวด์")
             var got: ByteArray? = null
@@ -527,6 +568,8 @@ class SafVaultStore(
                     throw VaultException("อัปโหลดไฟล์ $fileName ไปยังคลาวด์ไม่สำเร็จ (ตรวจสอบการเชื่อมต่อ PocketCloud)")
                 }
             }
+            if (clean.endsWith(".bst") && counting.count >= 32L) knownThumbs.add(clean)
+            if (counting.count > 0L) knownSizes[clean] = counting.count
             return result
         } finally {
             try { cr.unregisterContentObserver(observer) } catch (_: Exception) {}
@@ -535,6 +578,12 @@ class SafVaultStore(
 
     override fun delete(relPath: String, secure: Boolean): Boolean {
         val clean = norm(relPath)
+        knownThumbs.remove(clean)
+        knownSizes.remove(clean)
+        if (clean.endsWith(".bst")) {
+            if (missingThumbs.size >= 4000) missingThumbs.clear()
+            missingThumbs.add(clean)
+        }
         val uri = resolveUri(clean) ?: return true
         val ok = try { DocumentsContract.deleteDocument(cr, uri) } catch (_: Exception) { false }
         if (!isPocketCloud) {
