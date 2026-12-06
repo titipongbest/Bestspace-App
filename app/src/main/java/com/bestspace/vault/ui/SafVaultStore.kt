@@ -102,31 +102,68 @@ sealed class VaultLoc {
  * อ่านไฟล์แบบสุ่มตำแหน่งผ่าน ParcelFileDescriptor ด้วย Os.pread
  * เมื่อใช้กับ PocketCloudDocumentsProvider จะยิงตรงไปที่ CloudRangeProxyCallback (HTTP 206 Range)
  * โดยไม่ต้องดาวน์โหลดไฟล์ทั้งก้อนลงเครื่อง
+ * - จำกัดการอ่านต่อครั้งไม่เกิน 128 KB (ขนาดมาตรฐานของ Android FUSE ProxyFileDescriptor)
+ * - หากการเชื่อมต่อคลาวด์สะดุดหรือได้ EOF ก่อนจบ จะปิดแล้วเปิด PFD ใหม่และลองซ้ำให้อัตโนมัติ
  */
 class SafRandomReadSource(
-    private val pfd: ParcelFileDescriptor,
+    initialPfd: ParcelFileDescriptor,
     private val fallbackLength: Long,
+    private val reopen: (() -> ParcelFileDescriptor)? = null,
 ) : RandomReadSource {
+    companion object {
+        private const val MAX_PREAD_BYTES = 128 * 1024
+    }
+
+    private var pfd: ParcelFileDescriptor = initialPfd
+    @Volatile private var closed = false
+
     override val length: Long
         get() = pfd.statSize.takeIf { it >= 0L } ?: fallbackLength
 
     @Synchronized
     override fun readFullyAt(offset: Long, buf: ByteArray, off: Int, len: Int) {
+        if (closed) throw IOException("ปิดตัวอ่านแล้ว")
         var got = 0
+        var retries = 0
         while (got < len) {
+            if (closed) throw IOException("ปิดตัวอ่านแล้ว")
+            val ask = minOf(len - got, MAX_PREAD_BYTES)
             val n = try {
-                Os.pread(pfd.fileDescriptor, buf, off + got, len - got, offset + got)
+                Os.pread(pfd.fileDescriptor, buf, off + got, ask, offset + got)
             } catch (e: ErrnoException) {
                 if (e.errno == OsConstants.EINTR) continue
-                throw IOException("อ่านไฟล์จากคลาวด์ไม่สำเร็จ (${e.message})", e)
+                if (reopen != null && retries < 2) {
+                    retries++
+                    reopenPfd(retries)
+                    continue
+                }
+                val errName = try { OsConstants.errnoName(e.errno) } catch (_: Exception) { e.errno.toString() }
+                throw IOException("อ่านจากคลาวด์ไม่สำเร็จ ($errName @${offset + got}/${length})", e)
             }
-            if (n <= 0) throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย")
+            if (n <= 0) {
+                if (reopen != null && retries < 2) {
+                    retries++
+                    reopenPfd(retries)
+                    continue
+                }
+                throw IOException("คลาวด์ส่งข้อมูลไม่ครบ (@${offset + got}/${length}, stat=${pfd.statSize})")
+            }
             got += n
+            retries = 0
         }
+    }
+
+    private fun reopenPfd(attempt: Int) {
+        try { pfd.close() } catch (_: Exception) {}
+        try { Thread.sleep(150L * attempt) } catch (_: InterruptedException) {}
+        val fn = reopen ?: throw IOException("เปิดการเชื่อมต่อคลาวด์ใหม่ไม่ได้")
+        pfd = fn()
     }
 
     @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         try { pfd.close() } catch (_: Exception) {}
     }
 }
@@ -428,10 +465,21 @@ class SafVaultStore(
     }
 
     override fun openRandomRead(relPath: String): RandomReadSource {
-        val uri = resolveUri(relPath) ?: throw FileNotFoundException("ไม่พบไฟล์ $relPath บนคลาวด์")
-        val pfd = cr.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("เปิดอ่าน $relPath บนคลาวด์ไม่ได้")
-        val fallback = if (pfd.statSize >= 0L) pfd.statSize else (queryMeta(uri)?.size ?: 0L)
-        return SafRandomReadSource(pfd, fallback)
+        val clean = norm(relPath)
+        fun openPfd(): ParcelFileDescriptor {
+            val uri = resolveUri(clean) ?: throw FileNotFoundException("ไม่พบไฟล์ $relPath บนคลาวด์")
+            var pfd = cr.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("เปิดอ่าน $relPath บนคลาวด์ไม่ได้")
+            if (isPocketCloud && pfd.statSize == 0L) {
+                try { pfd.close() } catch (_: Exception) {}
+                try { Thread.sleep(150) } catch (_: InterruptedException) {}
+                pfd = cr.openFileDescriptor(uri, "r") ?: throw FileNotFoundException("เปิดอ่าน $relPath บนคลาวด์ไม่ได้")
+            }
+            return pfd
+        }
+        val pfd = openPfd()
+        val uri = resolveUri(clean)
+        val fallback = if (pfd.statSize >= 0L) pfd.statSize else (uri?.let { queryMeta(it)?.size } ?: 0L)
+        return SafRandomReadSource(pfd, fallback, reopen = ::openPfd)
     }
 
     override fun ensureDirs() {

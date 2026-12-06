@@ -196,9 +196,9 @@ fun GalleryScreen(model: VaultModel) {
             delay(16)
         }
     }
-    // ตู้บนคลาวด์: หลังหยุดเลื่อน + โหลดหน้าจอปัจจุบันไปแล้วสักครู่ ค่อยๆ โหลดแถวถัดไปล่วงหน้า (เลื่อนลงแล้วขึ้นทันที)
-    LaunchedEffect(items, grid, grid.isScrollInProgress, model.vault.isRemote, model.thumbEpoch) {
-        if (!model.vault.isRemote || grid.isScrollInProgress || items.isEmpty()) return@LaunchedEffect
+    // ตู้บนคลาวด์: หลังหยุดเลื่อน + โหลดหน้าจอปัจจุบันไปแล้วสักครู่ ค่อยๆ โหลดแถวถัดไปล่วงหน้า (หยุดทันทีเมื่อเปิดดูรูป/วิดีโอ)
+    LaunchedEffect(items, grid, grid.isScrollInProgress, model.vault.isRemote, model.thumbEpoch, model.viewer != null) {
+        if (!model.vault.isRemote || grid.isScrollInProgress || items.isEmpty() || model.viewer != null) return@LaunchedEffect
         delay(220)
         val lastVis = grid.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
         if (lastVis < 0) return@LaunchedEffect

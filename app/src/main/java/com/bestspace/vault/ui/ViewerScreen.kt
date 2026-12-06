@@ -69,6 +69,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -388,15 +389,17 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     if (!started) { VideoPoster(model, e, onPlay = { started = true }, onTap = onTap); return }
     val ctx = LocalContext.current
     val view = LocalView.current
-    val player = remember(e.id) { PlayerFactory.create(ctx, e.id) { model.vault.openReader(e.id) } }
-    var playing by remember { mutableStateOf(false) }
-    var ended by remember { mutableStateOf(false) }
-    var pos by remember { mutableLongStateOf(0L) }
-    var dur by remember { mutableLongStateOf(0L) }
-    var vw by remember { mutableIntStateOf(0) }
-    var vh by remember { mutableIntStateOf(0) }
-    var par by remember { mutableFloatStateOf(1f) }
-    var err by remember { mutableStateOf<String?>(null) }
+    var retryKey by remember(e.id) { mutableIntStateOf(0) }
+    val vp = remember(e.id, retryKey) { PlayerFactory.create(ctx, e.id, isRemote = model.vault.isRemote) { model.vault.openReader(e.id) } }
+    val player = vp.exo
+    var playing by remember(vp) { mutableStateOf(false) }
+    var ended by remember(vp) { mutableStateOf(false) }
+    var pos by remember(vp) { mutableLongStateOf(0L) }
+    var dur by remember(vp) { mutableLongStateOf(0L) }
+    var vw by remember(vp) { mutableIntStateOf(0) }
+    var vh by remember(vp) { mutableIntStateOf(0) }
+    var par by remember(vp) { mutableFloatStateOf(1f) }
+    var err by remember(vp) { mutableStateOf<String?>(null) }
     var muted by remember { mutableStateOf(false) }
     var scrubbing by remember(player) { mutableStateOf(false) }
     var screenScrub by remember(player) { mutableStateOf(false) }
@@ -414,16 +417,22 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     val isVideo = e.kind == "video"
 
     var playerActive by remember(player) { mutableStateOf(true) }
-    DisposableEffect(player) {
+    DisposableEffect(vp) {
         playerActive = true
         model.player = player
+        model.playerCloser = vp.closeReader
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlaybackStateChanged(playbackState: Int) { ended = playbackState == Player.STATE_ENDED }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 vw = videoSize.width; vh = videoSize.height; par = videoSize.pixelWidthHeightRatio
             }
-            override fun onPlayerError(error: PlaybackException) { err = "เล่นไฟล์นี้ไม่ได้ (${error.errorCodeName})" }
+            override fun onPlayerError(error: PlaybackException) {
+                var root: Throwable? = error.cause
+                while (root?.cause != null && root.cause !== root) root = root.cause
+                val detail = root?.message?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
+                err = "เล่นไฟล์นี้ไม่ได้ (${error.errorCodeName})$detail"
+            }
         }
         player.addListener(l)
         player.playWhenReady = true
@@ -431,8 +440,8 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
             playerActive = false
             seekCh.close()
             player.removeListener(l)
-            if (model.player === player) model.player = null
-            try { player.release() } catch (_: Exception) {}
+            if (model.player === player) { model.player = null; model.playerCloser = null }
+            vp.release()
             view.keepScreenOn = false
             if (model.fullscreen) model.fullscreen = false
         }
@@ -665,8 +674,14 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
             }
         }
         err?.let {
-            Text(it + "\nใช้เมนู ⋮ → เปิดด้วยแอปอื่น", color = Color.White, textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(16.dp))
+            Column(
+                modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000), RoundedCornerShape(10.dp)).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(it + "\nใช้เมนู ⋮ → เปิดด้วยแอปอื่น", color = Color.White, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = { retryKey++ }) { Text("ลองเล่นใหม่", color = Palette.Accent) }
+            }
         }
         if (chrome || !isVideo) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000))

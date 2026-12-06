@@ -216,6 +216,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     var textSession by mutableStateOf<TextSession?>(null)
     var player: ExoPlayer? = null
+    var playerCloser: (() -> Unit)? = null
     var bridge: Bridge? = null
     @Volatile var suppressLock = false
     /** หน้าจอแอปแสดงอยู่ (onStart..onStop) – ล็อคตอนอยู่หน้าจอ = เปิดใหม่ทันที, อยู่เบื้องหลัง = ปิดเฉยๆ */
@@ -625,8 +626,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun releasePlayer() {
         val p = player
+        val closer = playerCloser
         player = null
+        playerCloser = null
         try { p?.release() } catch (_: Exception) {}
+        try { closer?.invoke() } catch (_: Exception) {}
     }
 
     fun wipeTemp() {
