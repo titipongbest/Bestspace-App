@@ -228,24 +228,27 @@ class RealUseTest {
 
     private fun run() {
         val img = args.getString("img")!!; val vid = args.getString("vid")!!; val txt = args.getString("txt")!!
-        // ---------------- 1) หน้าพราง (แอปโน้ต) – แตะจอจริง
-        val title = dev.wait(Until.hasObject(By.text("โน้ต")), 10_000) == true
-        check("เปิดแอปเจอหน้าโน้ต (หน้าพราง) ก่อน", main { model.decoy } && title)
+        // ---------------- 1) หน้าพราง (แอปโน้ต Note spc) – แตะจอจริง
+        runCatching { dev.wakeUp(); sh("wm dismiss-keyguard") }
+        val titleObj = dev.wait(Until.findObject(By.text("Note spc")), 15_000)
+        check("เปิดแอปเจอหน้าโน้ต (หน้าพราง) ก่อน", main { model.decoy } && titleObj != null,
+            "decoy=${main { model.decoy }} pkg=${dev.currentPackageName}")
         val fab = dev.wait(Until.findObject(By.desc("เพิ่มโน้ต")), 5_000)
-        check("มีปุ่ม + ในหน้าโน้ต", fab != null)
-        if (fab == null) return
-        val c = fab.visibleCenter
+        check("มีปุ่ม + ในหน้าโน้ต", fab != null, "pkg=${dev.currentPackageName}")
+        if (fab == null || titleObj == null) return
         fab.click()
         val dlg = dev.wait(Until.hasObject(By.text("โน้ตใหม่")), 5_000) == true
         check("แตะ + สั้นๆ = หน้าต่างเพิ่มโน้ต (ไม่เข้าตู้)", dlg && main { model.decoy })
         dev.findObject(By.text("ยกเลิก"))?.click(); pause(600)
-        hold(c.x, c.y, 1500)                                 // กดค้าง 1.5 วิ แล้วปล่อย
-        pause(800)
-        check("กดค้างไม่ถึง 3 วิ ยังไม่เข้าตู้", main { model.decoy })
-        dev.findObject(By.text("ยกเลิก"))?.click(); pause(600)
-        hold(c.x, c.y, 3500)                                 // กดค้าง 3.5 วิ
+        // แตะหัวข้อ "Note spc" แค่ 2 ครั้ง → ยังไม่เข้าตู้
+        val tc = titleObj.visibleCenter
+        dev.click(tc.x, tc.y); pause(100); dev.click(tc.x, tc.y)
+        pause(1700)                                           // รอพ้นช่วง 1.5 วิให้รีเซ็ตตัวนับ
+        check("แตะ Note spc ไม่ถึง 4 ครั้ง ยังไม่เข้าตู้", main { model.decoy })
+        // แตะหัวข้อ "Note spc" รัวๆ 4 ครั้ง → เข้าหน้าตู้
+        repeat(4) { dev.click(tc.x, tc.y); pause(100) }
         waitFor("เข้าหน้าตู้", 8_000) { !model.decoy }
-        check("กด + ค้าง 3 วิ = เข้าหน้าตู้", !main { model.decoy }, "gate=${main { model.gate }}")
+        check("แตะ Note spc รัวๆ 4 ครั้ง = เข้าหน้าตู้", !main { model.decoy }, "gate=${main { model.gate }}")
         check("ยังไม่มีตู้ → หน้าสร้างตู้", main { model.gate } == Gate.SETUP, "gate=${main { model.gate }}")
 
         // ---------------- 2) สร้างตู้ (มีไฟล์กุญแจ = ค่าเริ่มต้น)
@@ -575,6 +578,7 @@ class RealUseTest {
             main { vpSlow.release() }
             val dt = android.os.SystemClock.uptimeMillis() - t0
             check("กดย้อนกลับตอนวิดีโอคลาวด์ค้างไม่ติด ANR", dt < 1_200L, "releaseMs=$dt")
+            out.add("NOTE remoteProxyVideo: dur=${durationMs}ms relMs=${relMs}ms slowReleaseMs=${dt}ms")
             htSlow.interrupt()
             htSlow.quitSafely()
         } finally {
