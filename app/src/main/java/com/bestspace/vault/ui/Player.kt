@@ -169,9 +169,26 @@ object PlayerFactory {
         val builder = ExoPlayer.Builder(ctx)
             .setReleaseTimeoutMs(400L)
         if (isRemote) {
+            // โหลดเผื่อล่วงหน้าในหน่วยความจำแบบ YouTube (ไม่เขียนไฟล์ถอดรหัสลงดิสก์):
+            // - เริ่มเล่นไว (0.5 วิ) แล้วโหลดเผื่อต่อ 60–120 วิ (โหลดต่อแม้กดหยุดชั่วคราว)
+            // - เก็บบัฟเฟอร์ย้อนหลัง 15 วิ (กดย้อน 5/10 วิได้ทันทีไม่ต้องโหลดจากคลาวด์ซ้ำ)
+            // - จำกัด RAM สูงสุดตามขนาด heap ของเครื่อง (24–64 MiB) เพื่อกัน OOM
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val memClassMb = am?.memoryClass ?: 256
+            val targetBytes = (memClassMb.toLong() * 1024L * 1024L / 6L)
+                .coerceIn(24L * 1024L * 1024L, 64L * 1024L * 1024L)
+                .toInt()
             builder.setLoadControl(
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(6_000, 20_000, 500, 1_500)
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 60_000,
+                        /* maxBufferMs = */ 120_000,
+                        /* bufferForPlaybackMs = */ 500,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                    )
+                    .setBackBuffer(/* backBufferDurationMs = */ 15_000, /* retainBackBufferFromKeyframe = */ true)
+                    .setTargetBufferBytes(targetBytes)
+                    .setPrioritizeTimeOverSizeThresholds(false)
                     .build()
             )
         }

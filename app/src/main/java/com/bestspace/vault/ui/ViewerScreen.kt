@@ -396,6 +396,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     var buffering by remember(vp) { mutableStateOf(true) }
     var ended by remember(vp) { mutableStateOf(false) }
     var pos by remember(vp) { mutableLongStateOf(0L) }
+    var bufferedPos by remember(vp) { mutableLongStateOf(0L) }
     var dur by remember(vp) { mutableLongStateOf(0L) }
     var vw by remember(vp) { mutableIntStateOf(0) }
     var vh by remember(vp) { mutableIntStateOf(0) }
@@ -457,6 +458,8 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 if (!scrubbing) pos = player.currentPosition.coerceAtLeast(0)
                 val d = player.duration
                 dur = if (d == C.TIME_UNSET || d < 0) 0L else d
+                val b = player.bufferedPosition.coerceAtLeast(0)
+                bufferedPos = if (dur > 0L) b.coerceAtMost(dur) else b
             } catch (_: Exception) { break }
             delay(250)
         }
@@ -711,6 +714,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 .padding(horizontal = 8.dp, vertical = 4.dp)) {
                 val frac = if (scrubbing && dur > 0L) (scrubMs.toFloat() / dur).coerceIn(0f, 1f)
                            else if (dur > 0L) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
+                val bufFrac = if (dur > 0L) (bufferedPos.toFloat() / dur).coerceIn(0f, 1f) else 0f
                 Slider(
                     value = frac,
                     onValueChange = { f ->
@@ -721,6 +725,34 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                     },
                     onValueChangeFinished = { endScrub() },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Palette.Accent),
+                    track = { state ->
+                        val activeFrac = state.value.coerceIn(0f, 1f)
+                        val shownBuf = maxOf(bufFrac, activeFrac)
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x4DFFFFFF)),
+                        ) {
+                            if (shownBuf > 0f) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(shownBuf)
+                                        .fillMaxHeight()
+                                        .background(Color(0x99FFFFFF)),
+                                )
+                            }
+                            if (activeFrac > 0f) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(activeFrac)
+                                        .fillMaxHeight()
+                                        .background(Palette.Accent),
+                                )
+                            }
+                        }
+                    },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val shown = if (scrubbing) scrubMs else pos

@@ -116,6 +116,10 @@ class SafRandomReadSource(
 
     private val pfdRef = java.util.concurrent.atomic.AtomicReference<ParcelFileDescriptor?>(initialPfd)
     @Volatile private var closed = false
+    // แคชข้อมูลเข้ารหัส (.bsf) ล่วงหน้า 128 KB ตามขนาดบล็อก FUSE → ลดจำนวนรอบ Os.pread ลงราวครึ่งหนึ่งขณะสตรีมวิดีโอ
+    private val rawBuf = ByteArray(MAX_PREAD_BYTES)
+    private var rawOff = -1L
+    private var rawLen = 0
 
     override val length: Long
         get() = pfdRef.get()?.statSize?.takeIf { it >= 0L } ?: fallbackLength
@@ -127,10 +131,30 @@ class SafRandomReadSource(
         var retries = 0
         while (got < len) {
             if (closed) throw IOException("ปิดตัวอ่านแล้ว")
+            val curOff = offset + got
+            val need = len - got
+            // ใช้ข้อมูลเข้ารหัสที่โหลดเผื่อไว้ในหน้าต่าง 128 KB ก่อน
+            if (rawOff >= 0L && curOff >= rawOff && curOff < rawOff + rawLen) {
+                val start = (curOff - rawOff).toInt()
+                val avail = rawLen - start
+                val copy = minOf(need, avail)
+                System.arraycopy(rawBuf, start, buf, off + got, copy)
+                got += copy
+                retries = 0
+                continue
+            }
             val cur = pfdRef.get() ?: throw IOException("ปิดตัวอ่านแล้ว")
-            val ask = minOf(len - got, MAX_PREAD_BYTES)
+            val totalLen = length
+            val useWindow = need < MAX_PREAD_BYTES
+            val ask = if (useWindow) {
+                if (totalLen > curOff) minOf(MAX_PREAD_BYTES.toLong(), totalLen - curOff).toInt().coerceAtLeast(need)
+                else need
+            } else {
+                MAX_PREAD_BYTES
+            }
             val n = try {
-                Os.pread(cur.fileDescriptor, buf, off + got, ask, offset + got)
+                if (useWindow) Os.pread(cur.fileDescriptor, rawBuf, 0, ask, curOff)
+                else Os.pread(cur.fileDescriptor, buf, off + got, ask, curOff)
             } catch (e: ErrnoException) {
                 if (closed) throw IOException("ปิดตัวอ่านแล้ว")
                 if (e.errno == OsConstants.EINTR) continue
@@ -140,7 +164,7 @@ class SafRandomReadSource(
                     continue
                 }
                 val errName = try { OsConstants.errnoName(e.errno) } catch (_: Exception) { e.errno.toString() }
-                throw IOException("อ่านจากคลาวด์ไม่สำเร็จ ($errName @${offset + got}/${length})", e)
+                throw IOException("อ่านจากคลาวด์ไม่สำเร็จ ($errName @$curOff/${length})", e)
             }
             if (closed) throw IOException("ปิดตัวอ่านแล้ว")
             if (n <= 0) {
@@ -149,15 +173,25 @@ class SafRandomReadSource(
                     reopenPfd(retries)
                     continue
                 }
-                throw IOException("คลาวด์ส่งข้อมูลไม่ครบ (@${offset + got}/${length}, stat=${cur.statSize})")
+                throw IOException("คลาวด์ส่งข้อมูลไม่ครบ (@$curOff/${length}, stat=${cur.statSize})")
             }
-            got += n
+            if (useWindow) {
+                rawOff = curOff
+                rawLen = n
+                val copy = minOf(need, n)
+                System.arraycopy(rawBuf, 0, buf, off + got, copy)
+                got += copy
+            } else {
+                got += n
+            }
             retries = 0
         }
     }
 
     private fun reopenPfd(attempt: Int) {
         if (closed) throw IOException("ปิดตัวอ่านแล้ว")
+        rawOff = -1L
+        rawLen = 0
         try { pfdRef.getAndSet(null)?.close() } catch (_: Exception) {}
         try { Thread.sleep(150L * attempt) } catch (_: InterruptedException) { throw IOException("ถูกยกเลิก") }
         if (closed) throw IOException("ปิดตัวอ่านแล้ว")

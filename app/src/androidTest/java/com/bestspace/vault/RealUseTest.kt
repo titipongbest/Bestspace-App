@@ -542,15 +542,17 @@ class RealUseTest {
             }
             val deadline = android.os.SystemClock.uptimeMillis() + 15_000L
             while (android.os.SystemClock.uptimeMillis() < deadline && !ready && playErr == null) pause(100)
+            var bufferedMs = 0L
             if (ready) {
                 main { vp.exo.seekTo(minOf(500L, durationMs.coerceAtLeast(0L))) }
-                pause(500)
+                pause(600)
+                bufferedMs = main { vp.exo.bufferedPosition.coerceAtLeast(0L) }
             }
             val relStart = android.os.SystemClock.uptimeMillis()
             main { vp.release() }
             val relMs = android.os.SystemClock.uptimeMillis() - relStart
-            check("เล่นวิดีโอผ่าน ProxyFileDescriptor (คลาวด์) ได้", ready && playErr == null && durationMs > 0L,
-                "ready=$ready dur=$durationMs err=$playErr relMs=$relMs")
+            check("เล่นวิดีโอผ่าน ProxyFileDescriptor (คลาวด์) ได้", ready && playErr == null && durationMs > 0L && bufferedMs >= minOf(durationMs, 1_000L),
+                "ready=$ready dur=$durationMs buf=$bufferedMs err=$playErr relMs=$relMs")
 
             // 2) ทดสอบคลาวด์ค้าง 8 วิ → กดออก/release บน Main Thread ต้องไม่ค้าง/ไม่ ANR (< 1.2 วิ)
             val htSlow = android.os.HandlerThread("TestSlowProxySafIO").apply { start() }
@@ -578,7 +580,7 @@ class RealUseTest {
             main { vpSlow.release() }
             val dt = android.os.SystemClock.uptimeMillis() - t0
             check("กดย้อนกลับตอนวิดีโอคลาวด์ค้างไม่ติด ANR", dt < 1_200L, "releaseMs=$dt")
-            out.add("NOTE remoteProxyVideo: dur=${durationMs}ms relMs=${relMs}ms slowReleaseMs=${dt}ms")
+            out.add("NOTE remoteProxyVideo: dur=${durationMs}ms buf=${bufferedMs}ms relMs=${relMs}ms slowReleaseMs=${dt}ms")
             htSlow.interrupt()
             htSlow.quitSafely()
         } finally {

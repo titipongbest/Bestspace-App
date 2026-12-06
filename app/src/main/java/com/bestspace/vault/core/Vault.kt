@@ -1708,11 +1708,9 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
     private val key = key.copyOf()
     private val prefix: ByteArray
     private val nChunks: Long = maxOf(1L, (size + Vault.CHUNK - 1) / Vault.CHUNK)
-    // แคช 2 ก้อนล่าสุดในหน่วยความจำ (ทับศูนย์ทั้งหมดตอนปิด) → เล่นวิดีโอบนคลาวด์ข้ามรอยต่อก้อนหรือเสียง/ภาพสลับกันไม่โหลดซ้ำ
-    private var ci0 = -1L
-    private var cd0 = ByteArray(0)
-    private var ci1 = -1L
-    private var cd1 = ByteArray(0)
+    // แคช 4 ก้อนล่าสุดในหน่วยความจำ (256 KB, ทับศูนย์ทั้งหมดตอนแทนที่และตอนปิด) → รองรับภาพ+เสียงสลับกันบนคลาวด์ไม่โหลดซ้ำ
+    private val cacheIds = LongArray(4) { -1L }
+    private val cacheData = Array(4) { ByteArray(0) }
     @Volatile var pos = 0L
     @Volatile private var closed = false
 
@@ -1728,12 +1726,19 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
     @Synchronized
     private fun chunk(i: Long): ByteArray {
         if (closed) throw java.io.IOException("closed")
-        if (i == ci0) return cd0
-        if (i == ci1) {
-            val ti = ci0; val td = cd0
-            ci0 = ci1; cd0 = cd1
-            ci1 = ti; cd1 = td
-            return cd0
+        for (slot in cacheIds.indices) {
+            if (cacheIds[slot] == i) {
+                val hit = cacheData[slot]
+                if (slot > 0) {
+                    for (k in slot downTo 1) {
+                        cacheIds[k] = cacheIds[k - 1]
+                        cacheData[k] = cacheData[k - 1]
+                    }
+                    cacheIds[0] = i
+                    cacheData[0] = hit
+                }
+                return hit
+            }
         }
         val want = (minOf(Vault.CHUNK.toLong(), size - i * Vault.CHUNK) + Vault.TAG).toInt()
         val raw = ByteArray(4 + want)
@@ -1751,9 +1756,14 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
         val aad = Vault.FILE_MAGIC + fid + Crypto.be32(i.toInt()) + byteArrayOf(if (final) 1 else 0)
         val pt = try { Crypto.gcmDecrypt(key, prefix + Crypto.be32(i.toInt()), ct, aad) }
         catch (e: Crypto.BadTag) { throw CorruptData("ตรวจสอบความถูกต้องไม่ผ่าน (ไฟล์ถูกแก้ไขหรือเสียหาย)") }
-        Crypto.wipe(cd1)
-        ci1 = ci0; cd1 = cd0
-        ci0 = i; cd0 = pt
+        val last = cacheIds.lastIndex
+        Crypto.wipe(cacheData[last])
+        for (k in last downTo 1) {
+            cacheIds[k] = cacheIds[k - 1]
+            cacheData[k] = cacheData[k - 1]
+        }
+        cacheIds[0] = i
+        cacheData[0] = pt
         return pt
     }
 
@@ -1805,7 +1815,12 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
     @Synchronized
     override fun close() {
         closed = true
-        Crypto.wipe(cd0); Crypto.wipe(cd1); Crypto.wipe(key)
+        for (k in cacheData.indices) {
+            Crypto.wipe(cacheData[k])
+            cacheData[k] = ByteArray(0)
+            cacheIds[k] = -1L
+        }
+        Crypto.wipe(key)
         src.close()
     }
 }
