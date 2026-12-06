@@ -196,14 +196,27 @@ fun GalleryScreen(model: VaultModel) {
             delay(16)
         }
     }
-    // ตู้บนคลาวด์: หลังหยุดเลื่อน + โหลดหน้าจอปัจจุบันไปแล้วสักครู่ ค่อยๆ โหลดแถวถัดไปล่วงหน้า (หยุดทันทีเมื่อเปิดดูรูป/วิดีโอ)
+    // ตู้บนคลาวด์: รอให้หน้าจอปัจจุบันโหลดภาพย่อครบทุกช่องก่อน แล้วค่อยโหลดเผื่อ 3 แถวถัดไป (หยุดทันทีเมื่อเลื่อนหรือเปิดดูรูป/วิดีโอ)
     LaunchedEffect(items, grid, grid.isScrollInProgress, model.vault.isRemote, model.thumbEpoch, model.viewer != null) {
         if (!model.vault.isRemote || grid.isScrollInProgress || items.isEmpty() || model.viewer != null) return@LaunchedEffect
         delay(220)
+        while (true) {
+            if (grid.isScrollInProgress || model.viewer != null) return@LaunchedEffect
+            val vis = grid.layoutInfo.visibleItemsInfo
+            if (vis.isEmpty()) return@LaunchedEffect
+            val allVisibleDone = vis.all { info ->
+                val it = items.getOrNull(info.index) ?: return@all true
+                val tid = if (it.isDir) it.cover else if (it.media) it.id else null
+                tid == null || model.isThumbSettled(tid)
+            }
+            if (allVisibleDone) break
+            delay(120)
+        }
         val lastVis = grid.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
         if (lastVis < 0) return@LaunchedEffect
         val end = minOf(items.size, lastVis + 1 + model.columns * 3)
         for (i in (lastVis + 1) until end) {
+            if (grid.isScrollInProgress || model.viewer != null) return@LaunchedEffect
             val it = items[i]
             val tid = if (it.isDir) it.cover else if (it.media) it.id else null
             if (tid != null) model.prefetchThumb(tid)

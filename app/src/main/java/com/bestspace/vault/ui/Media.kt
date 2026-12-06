@@ -84,12 +84,34 @@ object Media {
     }
 
     /** ถอดรูปจากตู้ (ด้านยาวไม่เกิน maxSide) + หมุนตาม EXIF – อ่านทีละก้อนจากตู้ ไม่มีไฟล์ถอดรหัส */
-    fun decodeImage(vault: Vault, fid: String, maxSide: Int): Bitmap? {
+    fun decodeImage(vault: Vault, fid: String, maxSide: Int, trackAbort: Boolean = false): Bitmap? {
         val sz = vault.entry(fid)["size"].asLong()
         if (sz > MAX_PREVIEW) return null
         // บนคลาวด์/SAF: อ่านไฟล์รูปเข้าหน่วยความจำครั้งเดียว (<= 25 MiB) แทนการอ่านซ้ำ 3 รอบ (bounds + decode + EXIF)
         if (vault.isRemote && sz in 1L..(25L shl 20)) {
-            val raw = try { vault.readBytes(fid, 25L shl 20) } catch (_: Exception) { return null }
+            val raw = try {
+                if (trackAbort) {
+                    val out = ByteArray(sz.toInt())
+                    val r = vault.openReader(fid)
+                    activeRemoteThumbReaders.add(r)
+                    try {
+                        var got = 0
+                        while (got < out.size) {
+                            if (remoteThumbPaused) { r.abort(); java.util.Arrays.fill(out, 0); return null }
+                            val n = r.readAt(got.toLong(), out, got, out.size - got)
+                            if (n <= 0) break
+                            got += n
+                        }
+                        if (got != out.size) { java.util.Arrays.fill(out, 0); return null }
+                        out
+                    } finally {
+                        activeRemoteThumbReaders.remove(r)
+                        try { r.close() } catch (_: Exception) {}
+                    }
+                } else {
+                    vault.readBytes(fid, 25L shl 20)
+                }
+            } catch (_: Exception) { return null }
             try {
                 if (sniffImage(raw) == null) return null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -223,7 +245,7 @@ object Media {
         val made: Pair<Bitmap, Double?> = try {
             if (vault.isRemote && remoteThumbPaused) return null
             when (kind) {
-                "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
+                "image" -> (decodeImage(vault, fid, THUMB_SHORT * 2, trackAbort = vault.isRemote) ?: return null).let { fitShort(it, THUMB_SHORT) to null }
                 "video" -> videoFrame(vault, fid, coverAt, budget = vault.isRemote)?.let { (b, d) -> fitShort(b, THUMB_SHORT) to d } ?: return null
                 else -> return null
             }

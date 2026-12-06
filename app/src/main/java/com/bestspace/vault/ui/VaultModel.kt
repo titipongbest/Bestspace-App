@@ -1299,6 +1299,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun navigateTo(target: String?, clearSearch: Boolean) {
         if (!vault.isUnlocked) return
+        if (vault.isRemote && target != folder) {
+            thumbFolderGen++
+            Media.abortRemoteThumbReads()
+        }
         val gen = lockGen
         val flt = filter
         val q = if (clearSearch) "" else query.trim().lowercase()
@@ -1505,6 +1509,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     @Volatile private var thumbPauseUntil = 0L
+    @Volatile private var thumbFolderGen = 0
     @Volatile var viewerPriority = false
         private set
 
@@ -1571,10 +1576,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                         if (p2 > 0L) delay(p2.coerceAtMost(400L))
                         if (gen != lockGen || !v.isUnlocked) return@withPermit ThumbOutcome(null)
                         synchronized(thumbs) { thumbs[fid] }?.let { return@withPermit ThumbOutcome(it) }
+                        val fgen = thumbFolderGen
                         val r = withBackgroundPriority { try { Media.thumb(v, fid, fastOnly = fastOnly) } catch (e: Throwable) { null } }
                         if (r == null) {
-                            // ถ้าถูกพัก/ยกเลิกชั่วคราวเพราะผู้ใช้กดเล่นวิดีโอ ห้ามจำว่าโหลดพัง (จะได้กลับมาโหลดต่อเมื่อปิดวิดีโอ)
-                            if (v.isRemote && (viewerPriority || Media.remoteThumbPaused) && !fastOnly) {
+                            // ถ้าถูกพัก/ยกเลิกชั่วคราวเพราะผู้ใช้กดเล่นวิดีโอหรือเปลี่ยนโฟลเดอร์ ห้ามจำว่าโหลดพัง
+                            if (v.isRemote && (viewerPriority || Media.remoteThumbPaused || fgen != thumbFolderGen) && !fastOnly) {
                                 return@withPermit null
                             }
                             if (v.isRemote && !fastOnly && gen == lockGen && v.isUnlocked) {
@@ -1601,6 +1607,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun thumbCached(fid: String): Thumb? = thumbRead[fid]
+
+    /** ภาพย่อของไฟล์นี้โหลดจบแล้ว (มีในแคช RAM หรือข้ามแล้ว) – ใช้รอหน้าจอปัจจุบันให้ครบก่อน prefetch แถวถัดไป */
+    fun isThumbSettled(fid: String): Boolean = thumbRead.containsKey(fid) || fid in thumbFailed
 
     /** มีภาพย่ออยู่ใน RAM หรือแคชแบบเข้ารหัสบนเครื่องแล้ว → แสดงทันทีไม่ต้องรอหยุดเลื่อน/ไม่ต้องต่อคิวคลาวด์ */
     fun hasLocalThumb(fid: String): Boolean = thumbRead.containsKey(fid) || vault.hasCachedThumb(fid)
