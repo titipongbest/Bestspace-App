@@ -294,6 +294,7 @@ class RealUseTest {
         pause(3500)
         check("เล่นวิดีโอในแอปได้", main { model.player != null }, "error=${main { model.error }}")
         main { model.closeViewer() }; idle(); pause(500)
+        testRemoteProxyVideo(fVid)
 
         // ---------------- 5) แก้ข้อความ + คัดลอก
         main { model.openViewer(fTxt) }
@@ -455,5 +456,131 @@ class RealUseTest {
             }
         }
         return total
+    }
+
+    /** ทดสอบเล่นวิดีโอเข้ารหัสผ่าน ProxyFileDescriptor (จำลอง PocketCloud 256 KB Range + HandlerThread)
+     *  และทดสอบกดออก/release บน Main Thread ระหว่างที่คลาวด์ค้าง 8 วินาที (ต้องหลุดทันที < 1.2 วิ ไม่ ANR) */
+    private fun testRemoteProxyVideo(fid: String) {
+        val ctx = ins.targetContext
+        val sm = ctx.getSystemService(Context.STORAGE_SERVICE) as android.os.storage.StorageManager
+        val bsfFile = main { model.vault.blob(fid) }
+        val fileSize = bsfFile.length()
+        val entrySize = main { (model.vault.entry(fid)["size"] as? Number)?.toLong() ?: 0L }
+        val fkey = main { model.vault.fileKey(fid) }
+        val fidBytes = Crypto.unhex(fid)
+        val ht = android.os.HandlerThread("TestProxySafIO").apply { start() }
+        val handler = android.os.Handler(ht.looper)
+
+        fun openProxyPfd(delayMs: Long): android.os.ParcelFileDescriptor {
+            val raf = java.io.RandomAccessFile(bsfFile, "r")
+            val cb = object : android.os.ProxyFileDescriptorCallback() {
+                private var cachedOff = -1L
+                private var cached = ByteArray(0)
+                override fun onGetSize(): Long = fileSize
+                override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                    if (size <= 0 || offset >= fileSize) return 0
+                    if (delayMs > 0L) {
+                        try { Thread.sleep(delayMs) } catch (_: InterruptedException) { return 0 }
+                    }
+                    val toRead = minOf(size.toLong(), fileSize - offset).toInt()
+                    if (cachedOff >= 0L && offset >= cachedOff && offset < cachedOff + cached.size) {
+                        val s = (offset - cachedOff).toInt()
+                        val n = minOf(toRead, cached.size - s)
+                        System.arraycopy(cached, s, data, 0, n)
+                        return n
+                    }
+                    val fetchLen = minOf(maxOf(toRead, 256 * 1024).toLong(), fileSize - offset).toInt()
+                    val buf = ByteArray(fetchLen)
+                    synchronized(raf) {
+                        raf.seek(offset)
+                        raf.readFully(buf)
+                    }
+                    cachedOff = offset
+                    cached = buf
+                    val n = minOf(toRead, buf.size)
+                    System.arraycopy(buf, 0, data, 0, n)
+                    return n
+                }
+                override fun onRelease() {
+                    cached = ByteArray(0)
+                    try { raf.close() } catch (_: Exception) {}
+                }
+            }
+            return sm.openProxyFileDescriptor(android.os.ParcelFileDescriptor.MODE_READ_ONLY, cb, handler)
+        }
+
+        try {
+            // 1) เล่นวิดีโอจริงผ่าน ProxyFileDescriptor + SafRandomReadSource + VaultPlayer (isRemote=true)
+            var ready = false
+            var playErr: String? = null
+            var durationMs = 0L
+            val vp = main {
+                com.bestspace.vault.ui.PlayerFactory.create(ctx, fid, isRemote = true) {
+                    val src = com.bestspace.vault.ui.SafRandomReadSource(
+                        openProxyPfd(15L),
+                        fileSize,
+                        reopen = { openProxyPfd(15L) }
+                    )
+                    com.bestspace.vault.core.DecryptedReader(src, fkey, fidBytes, entrySize)
+                }.also { created ->
+                    created.exo.addListener(object : androidx.media3.common.Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == androidx.media3.common.Player.STATE_READY) {
+                                ready = true
+                                durationMs = created.exo.duration
+                            }
+                        }
+                        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                            playErr = "${error.errorCodeName}: ${error.cause?.message}"
+                        }
+                    })
+                    created.exo.playWhenReady = true
+                }
+            }
+            val deadline = android.os.SystemClock.uptimeMillis() + 15_000L
+            while (android.os.SystemClock.uptimeMillis() < deadline && !ready && playErr == null) pause(100)
+            if (ready) {
+                main { vp.exo.seekTo(minOf(500L, durationMs.coerceAtLeast(0L))) }
+                pause(500)
+            }
+            val relStart = android.os.SystemClock.uptimeMillis()
+            main { vp.release() }
+            val relMs = android.os.SystemClock.uptimeMillis() - relStart
+            check("เล่นวิดีโอผ่าน ProxyFileDescriptor (คลาวด์) ได้", ready && playErr == null && durationMs > 0L,
+                "ready=$ready dur=$durationMs err=$playErr relMs=$relMs")
+
+            // 2) ทดสอบคลาวด์ค้าง 8 วิ → กดออก/release บน Main Thread ต้องไม่ค้าง/ไม่ ANR (< 1.2 วิ)
+            val htSlow = android.os.HandlerThread("TestSlowProxySafIO").apply { start() }
+            val slowHandler = android.os.Handler(htSlow.looper)
+            val slowPfd = {
+                val raf = java.io.RandomAccessFile(bsfFile, "r")
+                val cb = object : android.os.ProxyFileDescriptorCallback() {
+                    override fun onGetSize(): Long = fileSize
+                    override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                        try { Thread.sleep(8_000L) } catch (_: InterruptedException) { return 0 }
+                        return 0
+                    }
+                    override fun onRelease() { try { raf.close() } catch (_: Exception) {} }
+                }
+                sm.openProxyFileDescriptor(android.os.ParcelFileDescriptor.MODE_READ_ONLY, cb, slowHandler)
+            }
+            val vpSlow = main {
+                com.bestspace.vault.ui.PlayerFactory.create(ctx, fid, isRemote = true) {
+                    val src = com.bestspace.vault.ui.SafRandomReadSource(slowPfd(), fileSize, reopen = slowPfd)
+                    com.bestspace.vault.core.DecryptedReader(src, fkey, fidBytes, entrySize)
+                }.also { it.exo.playWhenReady = true }
+            }
+            pause(350)
+            val t0 = android.os.SystemClock.uptimeMillis()
+            main { vpSlow.release() }
+            val dt = android.os.SystemClock.uptimeMillis() - t0
+            check("กดย้อนกลับตอนวิดีโอคลาวด์ค้างไม่ติด ANR", dt < 1_200L, "releaseMs=$dt")
+            htSlow.interrupt()
+            htSlow.quitSafely()
+        } finally {
+            Crypto.wipe(fkey)
+            ht.interrupt()
+            ht.quitSafely()
+        }
     }
 }

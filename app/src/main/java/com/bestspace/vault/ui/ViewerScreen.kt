@@ -393,6 +393,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     val vp = remember(e.id, retryKey) { PlayerFactory.create(ctx, e.id, isRemote = model.vault.isRemote) { model.vault.openReader(e.id) } }
     val player = vp.exo
     var playing by remember(vp) { mutableStateOf(false) }
+    var buffering by remember(vp) { mutableStateOf(true) }
     var ended by remember(vp) { mutableStateOf(false) }
     var pos by remember(vp) { mutableLongStateOf(0L) }
     var dur by remember(vp) { mutableLongStateOf(0L) }
@@ -420,14 +421,18 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
     DisposableEffect(vp) {
         playerActive = true
         model.player = player
-        model.playerCloser = vp.closeReader
+        model.playerCloser = { vp.release() }
         val l = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
-            override fun onPlaybackStateChanged(playbackState: Int) { ended = playbackState == Player.STATE_ENDED }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                ended = playbackState == Player.STATE_ENDED
+                buffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
+            }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 vw = videoSize.width; vh = videoSize.height; par = videoSize.pixelWidthHeightRatio
             }
             override fun onPlayerError(error: PlaybackException) {
+                buffering = false
                 var root: Throwable? = error.cause
                 while (root?.cause != null && root.cause !== root) root = root.cause
                 val detail = root?.message?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""
@@ -569,6 +574,7 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 val ar = if (vw > 0 && vh > 0) (vw * par / vh).coerceIn(0.1f, 10f) else 16f / 9f
                 AndroidView(
                     factory = { c -> TextureView(c).also { tv -> player.setVideoTextureView(tv) } },
+                    update = { tv -> player.setVideoTextureView(tv) },
                     modifier = Modifier.aspectRatio(ar).zoomLayer(z),
                 )
             }
@@ -578,6 +584,17 @@ private fun MediaPage(model: VaultModel, e: Item, active: Boolean, chrome: Boole
                 Icon(iconFor(e), null, tint = Palette.Accent, modifier = Modifier.size(96.dp))
                 Spacer(Modifier.height(12.dp))
                 Text(e.name, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp))
+            }
+        }
+        // กำลังโหลด/บัฟเฟอร์วิดีโอ (โดยเฉพาะตู้คลาวด์): แสดงวงกลมโหลดชัดเจนแทนหน้าจอมืดสนิท
+        if (isVideo && buffering && err == null && !ended) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).background(Color(0x99000000), RoundedCornerShape(12.dp)).padding(horizontal = 18.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(34.dp), strokeWidth = 3.dp)
+                Spacer(Modifier.height(8.dp))
+                Text(if (model.vault.isRemote) "กำลังโหลดวิดีโอจากคลาวด์…" else "กำลังโหลดวิดีโอ…", color = Color.White, fontSize = 13.sp)
             }
         }
         // เอฟเฟกต์แตะสองครั้ง ย้อน/ข้าม 5 วินาที (ซ้าย/ขวา) และเล่น/หยุด (ตรงกลาง)

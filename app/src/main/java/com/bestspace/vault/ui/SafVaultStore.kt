@@ -114,11 +114,11 @@ class SafRandomReadSource(
         private const val MAX_PREAD_BYTES = 128 * 1024
     }
 
-    private var pfd: ParcelFileDescriptor = initialPfd
+    private val pfdRef = java.util.concurrent.atomic.AtomicReference<ParcelFileDescriptor?>(initialPfd)
     @Volatile private var closed = false
 
     override val length: Long
-        get() = pfd.statSize.takeIf { it >= 0L } ?: fallbackLength
+        get() = pfdRef.get()?.statSize?.takeIf { it >= 0L } ?: fallbackLength
 
     @Synchronized
     override fun readFullyAt(offset: Long, buf: ByteArray, off: Int, len: Int) {
@@ -127,10 +127,12 @@ class SafRandomReadSource(
         var retries = 0
         while (got < len) {
             if (closed) throw IOException("ปิดตัวอ่านแล้ว")
+            val cur = pfdRef.get() ?: throw IOException("ปิดตัวอ่านแล้ว")
             val ask = minOf(len - got, MAX_PREAD_BYTES)
             val n = try {
-                Os.pread(pfd.fileDescriptor, buf, off + got, ask, offset + got)
+                Os.pread(cur.fileDescriptor, buf, off + got, ask, offset + got)
             } catch (e: ErrnoException) {
+                if (closed) throw IOException("ปิดตัวอ่านแล้ว")
                 if (e.errno == OsConstants.EINTR) continue
                 if (reopen != null && retries < 2) {
                     retries++
@@ -140,13 +142,14 @@ class SafRandomReadSource(
                 val errName = try { OsConstants.errnoName(e.errno) } catch (_: Exception) { e.errno.toString() }
                 throw IOException("อ่านจากคลาวด์ไม่สำเร็จ ($errName @${offset + got}/${length})", e)
             }
+            if (closed) throw IOException("ปิดตัวอ่านแล้ว")
             if (n <= 0) {
                 if (reopen != null && retries < 2) {
                     retries++
                     reopenPfd(retries)
                     continue
                 }
-                throw IOException("คลาวด์ส่งข้อมูลไม่ครบ (@${offset + got}/${length}, stat=${pfd.statSize})")
+                throw IOException("คลาวด์ส่งข้อมูลไม่ครบ (@${offset + got}/${length}, stat=${cur.statSize})")
             }
             got += n
             retries = 0
@@ -154,17 +157,24 @@ class SafRandomReadSource(
     }
 
     private fun reopenPfd(attempt: Int) {
-        try { pfd.close() } catch (_: Exception) {}
-        try { Thread.sleep(150L * attempt) } catch (_: InterruptedException) {}
+        if (closed) throw IOException("ปิดตัวอ่านแล้ว")
+        try { pfdRef.getAndSet(null)?.close() } catch (_: Exception) {}
+        try { Thread.sleep(150L * attempt) } catch (_: InterruptedException) { throw IOException("ถูกยกเลิก") }
+        if (closed) throw IOException("ปิดตัวอ่านแล้ว")
         val fn = reopen ?: throw IOException("เปิดการเชื่อมต่อคลาวด์ใหม่ไม่ได้")
-        pfd = fn()
+        val fresh = fn()
+        if (closed) {
+            try { fresh.close() } catch (_: Exception) {}
+            throw IOException("ปิดตัวอ่านแล้ว")
+        }
+        pfdRef.set(fresh)
     }
 
-    @Synchronized
+    /** ปิดแบบไม่รอ lock เพื่อปลดบล็อก Os.pread ทันทีเมื่อผู้ใช้กดย้อนกลับ (กันค้าง/ANR) */
     override fun close() {
-        if (closed) return
         closed = true
-        try { pfd.close() } catch (_: Exception) {}
+        val old = pfdRef.getAndSet(null)
+        try { old?.close() } catch (_: Exception) {}
     }
 }
 

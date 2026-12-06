@@ -629,8 +629,11 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         val closer = playerCloser
         player = null
         playerCloser = null
-        try { p?.release() } catch (_: Exception) {}
-        try { closer?.invoke() } catch (_: Exception) {}
+        if (closer != null) {
+            try { closer.invoke() } catch (_: Exception) {}
+        } else {
+            try { p?.release() } catch (_: Exception) {}
+        }
     }
 
     fun wipeTemp() {

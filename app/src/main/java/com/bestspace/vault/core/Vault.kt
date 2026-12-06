@@ -1740,6 +1740,7 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
         try { src.readFullyAt(12L + i * (4L + Vault.CHUNK + Vault.TAG), raw) }
         catch (e: java.io.IOException) { throw e }
         catch (e: Exception) { throw CorruptData("ไฟล์ถูกตัดหรือเสียหาย") }
+        if (closed) throw java.io.IOException("closed")
         val len = ((raw[0].toInt() and 0xff) shl 24) or
             ((raw[1].toInt() and 0xff) shl 16) or
             ((raw[2].toInt() and 0xff) shl 8) or
@@ -1759,11 +1760,13 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
     /** อ่านที่ตำแหน่ง position (ไม่ขยับ pos) – ใช้กับ MediaDataSource */
     @Synchronized
     fun readAt(position: Long, buf: ByteArray, off: Int, len: Int): Int {
+        if (closed) throw java.io.IOException("closed")
         if (position >= size) return -1
         if (len == 0) return 0
         var got = 0
         var p = position
         while (got < len && p < size) {
+            if (closed) throw java.io.IOException("closed")
             val i = p / Vault.CHUNK
             val o = (p % Vault.CHUNK).toInt()
             val d = chunk(i)
@@ -1793,9 +1796,14 @@ class DecryptedReader(private val src: RandomReadSource, key: ByteArray, private
         override fun close() {}
     }
 
+    /** ตัดการอ่านที่ค้างอยู่ทันทีโดยไม่รอ monitor (ใช้ตอนกดย้อนกลับระหว่างสตรีมจากคลาวด์) */
+    fun abort() {
+        closed = true
+        try { src.close() } catch (_: Exception) {}
+    }
+
     @Synchronized
     override fun close() {
-        if (closed) return
         closed = true
         Crypto.wipe(cd0); Crypto.wipe(cd1); Crypto.wipe(key)
         src.close()

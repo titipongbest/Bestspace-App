@@ -17,35 +17,55 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.bestspace.vault.core.DecryptedReader
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 
-/** ถือ DecryptedReader ร่วมกันตลอดการเล่นวิดีโอ 1 คลิป เพื่อไม่ให้การ seek แต่ละครั้งต้องเปิด PFD / ยิง HEAD ใหม่บนคลาวด์ */
+/** ถือ DecryptedReader ร่วมกันตลอดการเล่นวิดีโอ 1 คลิป เพื่อไม่ให้การ seek แต่ละครั้งต้องเปิด PFD / ยิง HEAD ใหม่บนคลาวด์
+ *  - abort() ไม่รอ lock → ปิด PFD ทันทีเพื่อปลดบล็อก Os.pread ทำให้กดย้อนกลับ/ปิดหน้าจอได้ทันทีไม่ค้าง ANR */
 internal class SharedVaultReader(
     private val opener: () -> DecryptedReader,
     private val isRemote: Boolean,
 ) {
-    private var reader: DecryptedReader? = null
+    private val readerRef = AtomicReference<DecryptedReader?>(null)
+    private val openLock = Any()
     @Volatile private var released = false
 
-    @Synchronized
     fun acquire(): DecryptedReader {
         if (released) throw IOException("ปิดตัวเล่นแล้ว")
-        reader?.let { return it }
-        val r = opener()
-        reader = r
-        return r
+        readerRef.get()?.let { return it }
+        synchronized(openLock) {
+            if (released) throw IOException("ปิดตัวเล่นแล้ว")
+            readerRef.get()?.let { return it }
+            val r = opener()
+            if (released) {
+                try { r.abort() } catch (_: Exception) {}
+                try { r.close() } catch (_: Exception) {}
+                throw IOException("ปิดตัวเล่นแล้ว")
+            }
+            readerRef.set(r)
+            return r
+        }
     }
 
-    @Synchronized
     fun reopenAfterError(): DecryptedReader {
         if (released) throw IOException("ปิดตัวเล่นแล้ว")
-        try { reader?.close() } catch (_: Exception) {}
-        reader = null
-        val r = opener()
-        reader = r
-        return r
+        synchronized(openLock) {
+            if (released) throw IOException("ปิดตัวเล่นแล้ว")
+            val old = readerRef.getAndSet(null)
+            try { old?.abort() } catch (_: Exception) {}
+            try { old?.close() } catch (_: Exception) {}
+            val r = opener()
+            if (released) {
+                try { r.abort() } catch (_: Exception) {}
+                try { r.close() } catch (_: Exception) {}
+                throw IOException("ปิดตัวเล่นแล้ว")
+            }
+            readerRef.set(r)
+            return r
+        }
     }
 
     fun readAt(pos: Long, buf: ByteArray, off: Int, len: Int): Int {
+        if (released) throw IOException("ปิดตัวเล่นแล้ว")
         var r = acquire()
         return try {
             r.readAt(pos, buf, off, len)
@@ -56,12 +76,17 @@ internal class SharedVaultReader(
         }
     }
 
-    @Synchronized
-    fun release() {
-        if (released) return
+    /** เรียกบน Main Thread ได้ทันทีโดยไม่บล็อก: ตัด PFD ที่ค้างอยู่ให้หลุดก่อนเรียก exo.release() */
+    fun abort() {
         released = true
-        val r = reader
-        reader = null
+        try { readerRef.get()?.abort() } catch (_: Exception) {}
+    }
+
+    /** ปิดและทับศูนย์คีย์/บัฟเฟอร์ในเธรดพื้นหลังหลัง exo.release() */
+    fun closeFinal() {
+        released = true
+        val r = readerRef.getAndSet(null)
+        try { r?.abort() } catch (_: Exception) {}
         try { r?.close() } catch (_: Exception) {}
     }
 }
@@ -119,10 +144,18 @@ class VaultExoSource private constructor(
     }
 }
 
-class VaultPlayer(val exo: ExoPlayer, val closeReader: () -> Unit) {
+class VaultPlayer(
+    val exo: ExoPlayer,
+    private val abortReader: () -> Unit,
+    val closeReader: () -> Unit,
+) {
     fun release() {
+        // 1) ปลดบล็อก PFD ทันทีแบบไม่รอ lock ก่อนปล่อย ExoPlayer → กดย้อนกลับไม่ค้าง/ไม่ ANR
+        try { abortReader() } catch (_: Exception) {}
+        // 2) ปล่อย ExoPlayer บน Main Thread (จำกัด timeout ไว้ 400ms แล้ว)
         try { exo.release() } catch (_: Exception) {}
-        try { closeReader() } catch (_: Exception) {}
+        // 3) ปิดและทับศูนย์บัฟเฟอร์ในเธรดพื้นหลัง
+        Thread { try { closeReader() } catch (_: Exception) {} }.start()
     }
 }
 
@@ -131,10 +164,11 @@ object PlayerFactory {
     fun create(ctx: Context, fid: String, isRemote: Boolean = false, opener: () -> DecryptedReader): VaultPlayer {
         val shared = SharedVaultReader(opener, isRemote)
         val builder = ExoPlayer.Builder(ctx)
+            .setReleaseTimeoutMs(400L)
         if (isRemote) {
             builder.setLoadControl(
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(10_000, 30_000, 1_500, 3_000)
+                    .setBufferDurationsMs(6_000, 20_000, 500, 1_500)
                     .build()
             )
         }
@@ -145,6 +179,6 @@ object PlayerFactory {
         val src = ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri("bestspace://file/$fid"))
         p.setMediaSource(src)
         p.prepare()
-        return VaultPlayer(p) { shared.release() }
+        return VaultPlayer(p, abortReader = { shared.abort() }, closeReader = { shared.closeFinal() })
     }
 }
