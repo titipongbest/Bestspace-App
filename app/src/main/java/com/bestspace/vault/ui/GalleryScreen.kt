@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -240,15 +241,27 @@ fun GalleryScreen(model: VaultModel) {
                 Text("🔍 ผลการค้นหาทั้งตู้: “${l.searchQuery}”", color = Palette.Muted, fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
             } else if (model.folder != null) {
-                LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 6.dp)) {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     itemsIndexed(l.crumbs) { i, c ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (i > 0) Text("›", color = Palette.Muted)
-                            TextButton(onClick = { model.openFolder(c.first) }) {
-                                Text(if (c.first == null) "🏠 ${c.second}" else c.second,
-                                    fontWeight = if (i == l.crumbs.size - 1) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (i == l.crumbs.size - 1) Palette.Fg else Palette.Accent, maxLines = 1)
-                            }
+                            if (i > 0) Text("›", color = Palette.Muted, fontSize = 12.sp, lineHeight = 16.sp,
+                                modifier = Modifier.padding(horizontal = 2.dp))
+                            Text(
+                                if (c.first == null) "🏠 ${c.second}" else c.second,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = if (i == l.crumbs.size - 1) FontWeight.Bold else FontWeight.Normal,
+                                color = if (i == l.crumbs.size - 1) Palette.Fg else Palette.Accent,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { model.openFolder(c.first) }
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
                         }
                     }
                 }
