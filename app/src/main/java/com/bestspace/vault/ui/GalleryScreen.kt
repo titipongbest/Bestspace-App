@@ -534,13 +534,13 @@ private fun AddFab(model: VaultModel) {
             Icon(Icons.Filled.Add, "เพิ่ม")
         }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem(text = { Text("🖼 รูปภาพ / วิดีโอ") }, onClick = { open = false; model.addMedia() })
-            DropdownMenuItem(text = { Text("📄 ไฟล์ใดๆ") }, onClick = { open = false; model.addFiles() })
-            DropdownMenuItem(text = { Text("📂 นำเข้าทั้งโฟลเดอร์") }, onClick = { open = false; model.addFolder() })
-            HorizontalDivider()
-            DropdownMenuItem(text = { Text("📝 ข้อความใหม่") }, onClick = { open = false; model.newText() })
-            DropdownMenuItem(text = { Text("＋ โฟลเดอร์ใหม่") }, onClick = { open = false; model.newFolder() })
             DropdownMenuItem(text = { Text("⇣ นำเข้า .bsx") }, onClick = { open = false; model.importBsx() })
+            DropdownMenuItem(text = { Text("＋ โฟลเดอร์ใหม่") }, onClick = { open = false; model.newFolder() })
+            DropdownMenuItem(text = { Text("📝 ข้อความใหม่") }, onClick = { open = false; model.newText() })
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text("📂 นำเข้าทั้งโฟลเดอร์") }, onClick = { open = false; model.addFolder() })
+            DropdownMenuItem(text = { Text("📄 ไฟล์ใดๆ") }, onClick = { open = false; model.addFiles() })
+            DropdownMenuItem(text = { Text("🖼 รูปภาพ / วิดีโอ") }, onClick = { open = false; model.addMedia() })
         }
     }
 }
