@@ -278,8 +278,15 @@ fun GalleryScreen(model: VaultModel) {
                     )
                 }
             }
-            Text("${l.files} ไฟล์ • ${l.dirs} โฟลเดอร์ • ${Mime.humanSize(l.bytes)}", color = Palette.Muted, fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+            Text(
+                "${l.files} ไฟล์ • ${l.dirs} โฟลเดอร์ • ${Mime.humanSize(l.bytes)}",
+                color = Palette.Muted,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 0.dp, bottom = 1.dp),
+            )
             if (l.items.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(if (l.searching) "ไม่พบรายการที่ตรงกับคำค้นหา"
@@ -336,7 +343,7 @@ fun GalleryScreen(model: VaultModel) {
                                 onDragCancel = { finish(false) },
                             )
                         },
-                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 3.dp, bottom = 96.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
