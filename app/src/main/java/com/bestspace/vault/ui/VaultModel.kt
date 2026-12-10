@@ -1283,7 +1283,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
-    fun setFilter(k: String) {
+    fun selectFilter(k: String) {
         if (filter == k) return
         if (vault.isRemote && (filter == FILTER_RECENT || k == FILTER_RECENT)) {
             thumbFolderGen++

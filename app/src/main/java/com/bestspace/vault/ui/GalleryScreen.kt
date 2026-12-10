@@ -230,7 +230,7 @@ fun GalleryScreen(model: VaultModel) {
     BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.filter == VaultModel.FILTER_RECENT)) {
         when {
             sel.isNotEmpty() -> sel.clear()
-            model.filter == VaultModel.FILTER_RECENT -> model.setFilter("all")
+            model.filter == VaultModel.FILTER_RECENT -> model.selectFilter("all")
             else -> model.up()
         }
     }
@@ -276,7 +276,7 @@ fun GalleryScreen(model: VaultModel) {
                 for ((k, label) in VaultModel.KINDS) {
                     FilterChip(
                         selected = model.filter == k,
-                        onClick = { model.setFilter(k) },
+                        onClick = { model.selectFilter(k) },
                         label = { Text("$label  ${l.counts[k] ?: 0}") },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Palette.Accent,
                             selectedLabelColor = Color.White),
@@ -284,7 +284,7 @@ fun GalleryScreen(model: VaultModel) {
                     if (k == "all" && (model.folder == null || model.filter == VaultModel.FILTER_RECENT)) {
                         FilterChip(
                             selected = model.filter == VaultModel.FILTER_RECENT,
-                            onClick = { model.setFilter(VaultModel.FILTER_RECENT) },
+                            onClick = { model.selectFilter(VaultModel.FILTER_RECENT) },
                             label = { Text("🕒 ล่าสุด  ${l.counts[VaultModel.FILTER_RECENT] ?: l.files}") },
                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Palette.Accent,
                                 selectedLabelColor = Color.White),
