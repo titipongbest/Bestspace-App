@@ -131,9 +131,13 @@ fun GalleryScreen(model: VaultModel) {
     // จำ LazyGridState แยกตามโฟลเดอร์ (ในหน่วยความจำเท่านั้น) → กดย้อนกลับแล้วอยู่ตำแหน่งเดิมทันทีตั้งแต่เฟรมแรก ไม่กระพริบ
     val gridStates = remember { HashMap<String?, LazyGridState>() }
     val listFolder = l.crumbs.lastOrNull()?.first
-    val stateKey = if (l.searching) "__search__" else listFolder
+    val stateKey = when {
+        l.searching -> "__search__"
+        model.filter == VaultModel.FILTER_RECENT -> "__recent__"
+        else -> listFolder
+    }
     val grid = remember(stateKey) {
-        if (stateKey == "__search__") LazyGridState()
+        if (stateKey == "__search__" || stateKey == "__recent__") LazyGridState()
         else gridStates.getOrPut(stateKey) { LazyGridState() }
     }
     LaunchedEffect(listFolder, l.searching) {
@@ -156,7 +160,7 @@ fun GalleryScreen(model: VaultModel) {
     var autoScroll by remember { mutableFloatStateOf(0f) }
     val curL by rememberUpdatedState(l)
     val curGrid by rememberUpdatedState(grid)
-    val canReorder by rememberUpdatedState(!l.searching && model.busy == null)
+    val canReorder by rememberUpdatedState(!l.searching && model.filter != VaultModel.FILTER_RECENT && model.busy == null)
     val items: List<Item> = if (dragKey != null || frozen === l) shown else l.items
     fun itemAt(p: Offset) = curGrid.layoutInfo.visibleItemsInfo.firstOrNull { inf ->
         p.x >= inf.offset.x && p.x < inf.offset.x + inf.size.width && p.y >= inf.offset.y && p.y < inf.offset.y + inf.size.height
@@ -223,9 +227,10 @@ fun GalleryScreen(model: VaultModel) {
             if (tid != null) model.prefetchThumb(tid)
         }
     }
-    BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null)) {
+    BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.filter == VaultModel.FILTER_RECENT)) {
         when {
             sel.isNotEmpty() -> sel.clear()
+            model.filter == VaultModel.FILTER_RECENT -> model.setFilter("all")
             else -> model.up()
         }
     }
@@ -271,11 +276,20 @@ fun GalleryScreen(model: VaultModel) {
                 for ((k, label) in VaultModel.KINDS) {
                     FilterChip(
                         selected = model.filter == k,
-                        onClick = { model.filter = k; model.refresh() },
+                        onClick = { model.setFilter(k) },
                         label = { Text("$label  ${l.counts[k] ?: 0}") },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Palette.Accent,
                             selectedLabelColor = Color.White),
                     )
+                    if (k == "all" && (model.folder == null || model.filter == VaultModel.FILTER_RECENT)) {
+                        FilterChip(
+                            selected = model.filter == VaultModel.FILTER_RECENT,
+                            onClick = { model.setFilter(VaultModel.FILTER_RECENT) },
+                            label = { Text("🕒 ล่าสุด  ${l.counts[VaultModel.FILTER_RECENT] ?: l.files}") },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Palette.Accent,
+                                selectedLabelColor = Color.White),
+                        )
+                    }
                 }
             }
             Text(

@@ -137,6 +137,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         const val MIN_PASSWORD = 6
         const val IDLE_LOCK_MS = 180_000L       // ไม่มีการใช้งานกี่วินาทีแล้วล็อคเอง (เท่าแอปคอม)
         val KINDS = listOf("all" to "ทั้งหมด", "image" to "รูปภาพ", "video" to "วิดีโอ", "doc" to "เอกสาร", "other" to "อื่นๆ")
+        const val FILTER_RECENT = "recent"
         val SORTS = listOf("ใหม่สุด", "เก่าสุด", "ชื่อ A–Z", "ขนาดใหญ่สุด", "กำหนดเอง (กดค้างแล้วลาก)")
         const val SORT_CUSTOM = 4
         /** ล็อค = ปิดโปรเซสแล้วเปิดแอปใหม่ (ล้างหน่วยความจำทั้งหมด) – ชุดทดสอบปิดไว้เพื่อตรวจต่อในโปรเซสเดิม */
@@ -1282,6 +1283,17 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    fun setFilter(k: String) {
+        if (filter == k) return
+        if (vault.isRemote && (filter == FILTER_RECENT || k == FILTER_RECENT)) {
+            thumbFolderGen++
+            Media.abortRemoteThumbReads()
+        }
+        filter = k
+        selected.clear()
+        refresh()
+    }
+
     fun refresh() {
         if (!vault.isUnlocked) return
         val gen = lockGen
@@ -1304,7 +1316,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             Media.abortRemoteThumbReads()
         }
         val gen = lockGen
-        val flt = filter
+        val flt = if (target != null && filter == FILTER_RECENT) "all" else filter
         val q = if (clearSearch) "" else query.trim().lowercase()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -1320,6 +1332,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
             if (gen == lockGen && result != null && vault.isUnlocked) {
                 val (sc, cc, l) = result
                 folder = target
+                filter = flt
                 sort = sc
                 columns = cc
                 selected.clear()
@@ -1345,12 +1358,24 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         else st.dirsByParent[cur] ?: emptyList()
         val filePool = if (q.isNotEmpty()) st.allFiles.mapNotNull { (item, low) -> if (low.contains(q)) item else null }
         else st.filesByParent[cur] ?: emptyList()
-        val counts = HashMap<String, Int>().apply { KINDS.forEach { put(it.first, 0) } }
+        val counts = HashMap<String, Int>().apply {
+            KINDS.forEach { put(it.first, 0) }
+            put(FILTER_RECENT, st.totalFiles)
+        }
         val files = ArrayList<Item>(filePool.size)
         for (item in filePool) {
             counts["all"] = (counts["all"] ?: 0) + 1
             counts[item.kind] = (counts[item.kind] ?: 0) + 1
             if (flt == "all" || flt == item.kind) files.add(item)
+        }
+        if (flt == FILTER_RECENT) {
+            val recent = if (q.isNotEmpty()) {
+                st.allFiles.mapNotNullTo(ArrayList()) { (item, low) -> if (low.contains(q)) item else null }
+            } else {
+                st.allFiles.mapTo(ArrayList(st.allFiles.size)) { it.first }
+            }
+            sortFiles(recent, 0)
+            return Listing(recent, counts, st.totalFiles, st.totalDirs, st.totalBytes, crumbs, q.isNotEmpty(), q)
         }
         sortFiles(files, mode)
         var dItems = when (mode) {
