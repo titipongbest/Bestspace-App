@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
@@ -133,7 +134,7 @@ fun GalleryScreen(model: VaultModel) {
     val listFolder = l.crumbs.lastOrNull()?.first
     val stateKey = when {
         l.searching -> "__search__"
-        model.filter == VaultModel.FILTER_RECENT -> "__recent__"
+        model.recentMode -> "__recent__"
         else -> listFolder
     }
     val grid = remember(stateKey) {
@@ -160,7 +161,7 @@ fun GalleryScreen(model: VaultModel) {
     var autoScroll by remember { mutableFloatStateOf(0f) }
     val curL by rememberUpdatedState(l)
     val curGrid by rememberUpdatedState(grid)
-    val canReorder by rememberUpdatedState(!l.searching && model.filter != VaultModel.FILTER_RECENT && model.busy == null)
+    val canReorder by rememberUpdatedState(!l.searching && !model.recentMode && model.busy == null)
     val items: List<Item> = if (dragKey != null || frozen === l) shown else l.items
     fun itemAt(p: Offset) = curGrid.layoutInfo.visibleItemsInfo.firstOrNull { inf ->
         p.x >= inf.offset.x && p.x < inf.offset.x + inf.size.width && p.y >= inf.offset.y && p.y < inf.offset.y + inf.size.height
@@ -227,10 +228,10 @@ fun GalleryScreen(model: VaultModel) {
             if (tid != null) model.prefetchThumb(tid)
         }
     }
-    BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.folder != null || model.filter == VaultModel.FILTER_RECENT)) {
+    BackHandler(enabled = model.busy == null && model.viewer == null && (sel.isNotEmpty() || model.recentMode || model.folder != null)) {
         when {
             sel.isNotEmpty() -> sel.clear()
-            model.filter == VaultModel.FILTER_RECENT -> model.selectFilter("all")
+            model.recentMode -> model.openRecent(false)
             else -> model.up()
         }
     }
@@ -276,20 +277,11 @@ fun GalleryScreen(model: VaultModel) {
                 for ((k, label) in VaultModel.KINDS) {
                     FilterChip(
                         selected = model.filter == k,
-                        onClick = { model.selectFilter(k) },
+                        onClick = { model.filter = k; model.refresh() },
                         label = { Text("$label  ${l.counts[k] ?: 0}") },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Palette.Accent,
                             selectedLabelColor = Color.White),
                     )
-                    if (k == "all" && (model.folder == null || model.filter == VaultModel.FILTER_RECENT)) {
-                        FilterChip(
-                            selected = model.filter == VaultModel.FILTER_RECENT,
-                            onClick = { model.selectFilter(VaultModel.FILTER_RECENT) },
-                            label = { Text("🕒 ล่าสุด  ${l.counts[VaultModel.FILTER_RECENT] ?: l.files}") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Palette.Accent,
-                                selectedLabelColor = Color.White),
-                        )
-                    }
                 }
             }
             Text(
@@ -434,14 +426,36 @@ private fun MainBar(model: VaultModel) {
                     hint = "ค้นหาชื่อไฟล์/โฟลเดอร์ทั้งตู้",
                     onDone = { model.setSearchQuery(text) },
                 )
+            } else if (model.folder == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (model.recentMode) "ล่าสุด" else "BestSpace",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    IconButton(
+                        onClick = { model.openRecent(!model.recentMode) },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.History,
+                            contentDescription = "ล่าสุด",
+                            tint = if (model.recentMode) Palette.Accent else Palette.Fg,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                }
             } else {
                 val l = model.listing
-                Text(if (model.folder == null) "BestSpace" else l.crumbs.last().second, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(l.crumbs.last().second, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
         navigationIcon = {
             if (searchOpen) {
                 IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "ปิดค้นหา") }
+            } else if (model.recentMode) {
+                IconButton(onClick = { model.openRecent(false) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับหน้าหลัก") }
             } else if (model.folder != null) {
                 IconButton(onClick = { model.up() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "ขึ้น") }
             }
