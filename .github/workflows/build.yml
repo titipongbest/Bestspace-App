@@ -13,14 +13,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
 
       - name: Decode signing key
         env:
@@ -78,16 +78,48 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           # main → apk-latest • branch อื่น (สั่ง build เอง) → apk-features ไม่ทับของ main
           if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=apk-latest; else TAG=apk-features; fi
-          gh release view $TAG >/dev/null 2>&1 || gh release create $TAG --prerelease --target "$GITHUB_SHA" --title "APK ล่าสุด ($TAG)" --notes "APK จาก build ล่าสุดของ $GITHUB_REF_NAME (แทนที่ทุกครั้ง)"
-          gh release upload $TAG out/*.apk --clobber
-          for a in $(gh release view $TAG --json assets --jq '.assets[].name'); do
-            [ "$a" = "$(basename out/*.apk)" ] || gh release delete-asset $TAG "$a" -y
+          APK="$(basename out/*.apk)"
+          NOTES="APK จาก build ล่าสุดของ ${GITHUB_REF_NAME} (commit ${GITHUB_SHA}, ไฟล์ ${APK}). แทนที่ทุกครั้งที่ build — แท็กชี้ที่ commit นี้"
+          # gh release create ละเลย --target ถ้าแท็กมีอยู่แล้ว จึงต้องลบ release+แท็กก่อน
+          # แล้วสร้างใหม่ที่ GITHUB_SHA (ทั้งแท็กและ target_commitish ชี้ที่ commit ที่ build จริง)
+          ok=0
+          for attempt in 1 2 3; do
+            gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" >/dev/null 2>&1 || true
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+              echo "แท็ก $TAG ยังอยู่หลังลบ (รอบ $attempt)"
+              sleep $((attempt * 2))
+              continue
+            fi
+            if ! gh release create "$TAG" \
+                --prerelease \
+                --target "$GITHUB_SHA" \
+                --title "APK ล่าสุด ($TAG)" \
+                --notes "$NOTES" \
+                "out/$APK"; then
+              echo "สร้าง release $TAG ไม่สำเร็จ (รอบ $attempt)"
+              sleep $((attempt * 2))
+              continue
+            fi
+            RESOLVED="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha 2>/dev/null || true)"
+            TARGET="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
+            if [ "$RESOLVED" = "$GITHUB_SHA" ] && [ "$TARGET" = "$GITHUB_SHA" ]; then
+              ok=1
+              break
+            fi
+            echo "release $TAG ยังไม่ชี้ที่ $GITHUB_SHA (tag=$RESOLVED target=$TARGET) – ลองใหม่"
+            sleep $((attempt * 2))
           done
-          echo "::notice title=APK::ดาวน์โหลดได้ที่ Releases → $TAG → $(basename out/*.apk)"
+          if [ "$ok" != 1 ]; then
+            echo "::error::แท็กและ release $TAG ไม่ได้ชี้ที่ $GITHUB_SHA"
+            exit 1
+          fi
+          echo "::notice title=APK::ดาวน์โหลดได้ที่ Releases → $TAG → $APK @ ${GITHUB_SHA:0:7}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         continue-on-error: true      # โควตาเต็มก็ยังได้ APK จาก Releases
         with:
           name: BestSpace-apk
