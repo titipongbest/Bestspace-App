@@ -132,6 +132,14 @@ class Reporter(private val m: VaultModel) {
         JobInfo(title, count, units, bytes).also { m.jobInfo = it }
 }
 
+/** ล้างคลิปบอร์ดอัตโนมัติตอนล็อคตู้ – เก็บใน prefs เดียวกับตั้งค่าแอป ค่าเริ่มต้นเปิด (พฤติกรรมเดิม) */
+internal object ClipClearPref {
+    private const val KEY = "clear_clip"
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("bs", Context.MODE_PRIVATE)
+    fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY, true)
+    fun setEnabled(ctx: Context, on: Boolean) { prefs(ctx).edit().putBoolean(KEY, on).commit() }
+}
+
 class VaultModel(private val app: Application) : AndroidViewModel(app) {
     companion object {
         const val MIN_PASSWORD = 6
@@ -141,6 +149,10 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         const val SORT_CUSTOM = 4
         /** ล็อค = ปิดโปรเซสแล้วเปิดแอปใหม่ (ล้างหน่วยความจำทั้งหมด) – ชุดทดสอบปิดไว้เพื่อตรวจต่อในโปรเซสเดิม */
         @Volatile var restartOnLock = true
+
+        /** ล้างเมื่อผู้ใช้สั่งเอง (force) หรือเมื่อเปิดการล้างอัตโนมัติและคลิปบอร์ดเปลี่ยนตอนแอปอยู่หน้าจอ */
+        fun shouldClearClipboard(autoClear: Boolean, force: Boolean, clipOurs: Boolean): Boolean =
+            force || (autoClear && clipOurs)
 
         /** เรียงไฟล์ตามโหมด – กำหนดเอง: ไฟล์ที่ยังไม่เคยจัด (เช่น เพิ่งเพิ่ม) อยู่บนสุดแบบใหม่สุดก่อน แล้วตามลำดับที่จัดไว้ */
         fun sortFiles(files: MutableList<Item>, mode: Int) {
@@ -206,6 +218,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var sort by mutableIntStateOf(0)
     var columns by mutableIntStateOf(3)
     var numpad by mutableStateOf(prefs.getBoolean("numpad", true))   // หน้าปลดล็อค: ปุ่มตัวเลขในแอป แทนคีย์บอร์ดของเครื่อง
+    var clearClipboardOnLock by mutableStateOf(ClipClearPref.enabled(app))  // ล้างคลิปบอร์ดอัตโนมัติตอนล็อค (ค่าเริ่มต้นเปิด)
     var padAlign by mutableIntStateOf(prefs.getInt("pad_align", 0).coerceIn(-1, 1)) // ตำแหน่งแป้นตัวเลข: -1 ซ้าย, 0 กลาง, 1 ขวา
     var version by mutableIntStateOf(0)
     var thumbEpoch by mutableIntStateOf(0)       // เพิ่มเมื่อภาพย่อเปลี่ยน (ตั้งภาพปก / ล้างแคช)
@@ -646,7 +659,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun clearClipboard(force: Boolean) {
-        if (!force && !clipOurs) return
+        // force = ผู้ใช้เลือก "คลิปบอร์ด" ในล้างแคชเอง • ไม่ force = ล้างอัตโนมัติตอนล็อค (ปิดได้ในตั้งค่า)
+        if (!shouldClearClipboard(clearClipboardOnLock, force, clipOurs)) return
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         try {
             if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() else cm.setPrimaryClip(ClipData.newPlainText("", ""))
@@ -1424,6 +1438,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
     fun setNumpadMode(on: Boolean) { numpad = on; prefs.edit().putBoolean("numpad", on).commit() }
+    fun setClipboardClearOnLock(on: Boolean) { clearClipboardOnLock = on; ClipClearPref.setEnabled(app, on) }
     fun setPadAlignMode(align: Int) { val v = align.coerceIn(-1, 1); padAlign = v; prefs.edit().putInt("pad_align", v).commit() }
     fun setCols(n: Int) {
         val c = n.coerceIn(2, 6)
@@ -2574,7 +2589,9 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "• ดู/เล่น/แก้ไขในแอป: ถอดรหัสในหน่วยความจำเท่านั้น ไม่มีไฟล์ถอดรหัสลงเครื่อง\n" +
                 "• ห้ามแคปหน้าจอ/อัดหน้าจอ • ภาพในหน้าแอปล่าสุดเป็นสีดำ\n" +
                 "• ล็อคทันทีเมื่อออกจากแอป/ปิดจอ • ล็อคเองเมื่อไม่ใช้ ${IDLE_LOCK_MS / 60000} นาที\n" +
-                "• คีย์บอร์ดไม่จำสิ่งที่พิมพ์ในแอป • ล้างคลิปบอร์ดตอนล็อค\n" +
+                "• คีย์บอร์ดไม่จำสิ่งที่พิมพ์ในแอป • " +
+                    (if (clearClipboardOnLock) "ล้างคลิปบอร์ดตอนล็อค (ปิดได้ที่เมนู ⋮)\n"
+                    else "ไม่ล้างคลิปบอร์ดตอนล็อค (เปิดได้ที่เมนู ⋮)\n") +
                 "• ใส่รหัสผิดเกิน ${Lockout.FREE_TRIES} ครั้ง ต้องรอนานขึ้นเรื่อยๆ (จำไว้ทั้งในตู้และในแอป)\n" +
                 "• แอปไม่มีสิทธิ์อินเทอร์เน็ต\n\nข้อจำกัด:\n" + Storage.wipeNotes().joinToString("\n") { "• $it" } +
                 "\n• ระหว่างเปิดหน้าต่างเลือกไฟล์/แอปอื่น ตู้ยังไม่ล็อคจนกว่าจะไม่ได้ใช้ ${IDLE_LOCK_MS / 60000} นาที"))

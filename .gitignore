@@ -1,5 +1,7 @@
 .gradle/
 build/
+# ล็อกของ Kotlin compiler daemon
+.kotlin/
 local.properties
 .idea/
 *.iml

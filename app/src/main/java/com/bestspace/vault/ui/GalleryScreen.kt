@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
@@ -40,6 +41,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,6 +98,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -512,6 +515,17 @@ private fun MainBar(model: VaultModel) {
                         MenuItem("🧹 ล้างแคชและร่องรอย…") { menu = false; model.clearCache() }
                         MenuItem("📂 เลือกตู้อื่น…") { menu = false; model.browseVault() }
                         HorizontalDivider()
+                        Row(
+                            Modifier.toggleable(
+                                value = model.clearClipboardOnLock,
+                                role = Role.Switch,
+                                onValueChange = { model.setClipboardClearOnLock(it) },
+                            ).padding(start = 12.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("ล้างคลิปบอร์ดตอนล็อค", Modifier.weight(1f))
+                            Switch(checked = model.clearClipboardOnLock, onCheckedChange = null)
+                        }
                         MenuItem("🛡 ความปลอดภัย / เกี่ยวกับ") { menu = false; model.securityInfo() }
                     }
                 }
