@@ -7,9 +7,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -39,7 +35,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,7 +55,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -322,7 +316,6 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var hasPin by remember { mutableStateOf(NotesLockStore.isSet(ctx)) }
-    var clearClip by remember { mutableStateOf(ClipClearPref.enabled(ctx)) }
     var bioOn by remember { mutableStateOf(NotesLockStore.bio(ctx)) }
     var step by remember { mutableStateOf(Step.MENU) }
     val pin = remember { PinBuffer(PinLock.MAX_LEN) }
@@ -339,7 +332,7 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
     BackHandler(onBack = back)
 
     when (step) {
-        Step.MENU -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).background(NoteColors.Bg)) {
+        Step.MENU -> Column(Modifier.fillMaxSize().background(NoteColors.Bg)) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "กลับ", tint = NoteColors.Fg) }
                 Text("ตั้งค่า", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = NoteColors.Fg)
@@ -372,34 +365,6 @@ fun NotesSettingsScreen(onClose: () -> Unit, onLockNow: () -> Unit) {
                 else "ตั้งรหัสเป็นตัวเลข ${PinLock.MIN_LEN} หลัก",
                 fontSize = 12.sp, color = NoteColors.Muted, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp))
             info?.let { Text(it, fontSize = 13.sp, color = NoteColors.Ink, modifier = Modifier.padding(start = 20.dp, top = 10.dp)) }
-            Text("คลิปบอร์ด", fontSize = 13.sp, color = NoteColors.Muted,
-                modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 6.dp))
-            Column(Modifier.padding(horizontal = 12.dp).clip(RoundedCornerShape(12.dp)).background(NoteColors.Card)) {
-                Row(
-                    Modifier.fillMaxWidth().toggleable(
-                        value = clearClip,
-                        role = Role.Switch,
-                        onValueChange = { on ->
-                            clearClip = on
-                            ClipClearPref.setEnabled(ctx, on)
-                        },
-                    ).padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.ContentPaste, null, tint = NoteColors.Ink, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("ล้างคลิปบอร์ดตอนล็อค", color = NoteColors.Fg, fontSize = 16.sp)
-                        Text(
-                            if (clearClip) "เปิดอยู่ – คัดลอกในตู้แล้วล็อคหรือออกจากแอป ข้อความจะถูกลบ"
-                            else "ปิดอยู่ – ข้อความที่คัดลอกไว้ยังอยู่หลังล็อค",
-                            color = NoteColors.Muted, fontSize = 12.sp,
-                        )
-                    }
-                    Switch(checked = clearClip, onCheckedChange = null)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
         }
 
         Step.VERIFY_CHANGE, Step.VERIFY_REMOVE -> {

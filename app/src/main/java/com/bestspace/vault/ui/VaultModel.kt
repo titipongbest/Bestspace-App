@@ -218,6 +218,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
     var sort by mutableIntStateOf(0)
     var columns by mutableIntStateOf(3)
     var numpad by mutableStateOf(prefs.getBoolean("numpad", true))   // หน้าปลดล็อค: ปุ่มตัวเลขในแอป แทนคีย์บอร์ดของเครื่อง
+    var clearClipboardOnLock by mutableStateOf(ClipClearPref.enabled(app))  // ล้างคลิปบอร์ดอัตโนมัติตอนล็อค (ค่าเริ่มต้นเปิด)
     var padAlign by mutableIntStateOf(prefs.getInt("pad_align", 0).coerceIn(-1, 1)) // ตำแหน่งแป้นตัวเลข: -1 ซ้าย, 0 กลาง, 1 ขวา
     var version by mutableIntStateOf(0)
     var thumbEpoch by mutableIntStateOf(0)       // เพิ่มเมื่อภาพย่อเปลี่ยน (ตั้งภาพปก / ล้างแคช)
@@ -659,7 +660,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
 
     fun clearClipboard(force: Boolean) {
         // force = ผู้ใช้เลือก "คลิปบอร์ด" ในล้างแคชเอง • ไม่ force = ล้างอัตโนมัติตอนล็อค (ปิดได้ในตั้งค่า)
-        if (!shouldClearClipboard(ClipClearPref.enabled(app), force, clipOurs)) return
+        if (!shouldClearClipboard(clearClipboardOnLock, force, clipOurs)) return
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         try {
             if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() else cm.setPrimaryClip(ClipData.newPlainText("", ""))
@@ -1437,6 +1438,7 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
         refresh()
     }
     fun setNumpadMode(on: Boolean) { numpad = on; prefs.edit().putBoolean("numpad", on).commit() }
+    fun setClipboardClearOnLock(on: Boolean) { clearClipboardOnLock = on; ClipClearPref.setEnabled(app, on) }
     fun setPadAlignMode(align: Int) { val v = align.coerceIn(-1, 1); padAlign = v; prefs.edit().putInt("pad_align", v).commit() }
     fun setCols(n: Int) {
         val c = n.coerceIn(2, 6)
@@ -2588,8 +2590,8 @@ class VaultModel(private val app: Application) : AndroidViewModel(app) {
                 "• ห้ามแคปหน้าจอ/อัดหน้าจอ • ภาพในหน้าแอปล่าสุดเป็นสีดำ\n" +
                 "• ล็อคทันทีเมื่อออกจากแอป/ปิดจอ • ล็อคเองเมื่อไม่ใช้ ${IDLE_LOCK_MS / 60000} นาที\n" +
                 "• คีย์บอร์ดไม่จำสิ่งที่พิมพ์ในแอป • " +
-                    (if (ClipClearPref.enabled(app)) "ล้างคลิปบอร์ดตอนล็อค (ปิดได้ที่หน้าโน้ต → ⚙ ตั้งค่า)\n"
-                    else "ไม่ล้างคลิปบอร์ดตอนล็อค (ปิดไว้ที่หน้าโน้ต → ⚙ ตั้งค่า)\n") +
+                    (if (clearClipboardOnLock) "ล้างคลิปบอร์ดตอนล็อค (ปิดได้ที่เมนู ⋮)\n"
+                    else "ไม่ล้างคลิปบอร์ดตอนล็อค (เปิดได้ที่เมนู ⋮)\n") +
                 "• ใส่รหัสผิดเกิน ${Lockout.FREE_TRIES} ครั้ง ต้องรอนานขึ้นเรื่อยๆ (จำไว้ทั้งในตู้และในแอป)\n" +
                 "• แอปไม่มีสิทธิ์อินเทอร์เน็ต\n\nข้อจำกัด:\n" + Storage.wipeNotes().joinToString("\n") { "• $it" } +
                 "\n• ระหว่างเปิดหน้าต่างเลือกไฟล์/แอปอื่น ตู้ยังไม่ล็อคจนกว่าจะไม่ได้ใช้ ${IDLE_LOCK_MS / 60000} นาที"))
